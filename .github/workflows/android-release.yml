@@ -1,0 +1,146 @@
+name: Android APK release
+
+# Builds a release APK on GitHub's runners (no Expo/EAS account needed) and
+# attaches it to a GitHub Release.
+#
+#   • Push a tag like v2.0.1          → release "v2.0.1"
+#   • Actions tab → "Run workflow"    → release "v<app version>-build<run number>"
+#
+# Repository variables (Settings → Secrets and variables → Actions → Variables):
+#   EXPO_PUBLIC_SUPABASE_URL, EXPO_PUBLIC_SUPABASE_ANON_KEY, EXPO_PUBLIC_SENTRY_DSN (optional)
+# Optional signing secrets (recommended before sharing widely — see README):
+#   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: 'Mark as pre-release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      EXPO_PUBLIC_SUPABASE_URL: ${{ vars.EXPO_PUBLIC_SUPABASE_URL }}
+      EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.EXPO_PUBLIC_SUPABASE_ANON_KEY }}
+      EXPO_PUBLIC_SENTRY_DSN: ${{ vars.EXPO_PUBLIC_SENTRY_DSN }}
+      SENTRY_DISABLE_AUTO_UPLOAD: 'true'
+      NODE_ENV: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Prediction engine tests
+        run: npm run test:engine
+
+      - name: Type check (report only)
+        run: npm run typecheck
+        continue-on-error: true
+
+      - name: Work out version
+        id: version
+        run: |
+          APP_VERSION=$(node -p "require('./app.json').expo.version")
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="v${APP_VERSION}-build${GITHUB_RUN_NUMBER}"
+          fi
+          # versionCode must always increase so the APK installs over older builds.
+          VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
+          echo "app_version=$APP_VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "Building $TAG (versionCode $VERSION_CODE)"
+
+      - name: Stamp versionCode
+        run: node scripts/set-version-code.js ${{ steps.version.outputs.version_code }}
+
+      - name: Generate native Android project
+        run: npx expo prebuild --platform android --clean --no-install
+
+      - name: Configure release signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE_B64" ]]; then
+            echo "$KEYSTORE_B64" | base64 -d > android/app/release.keystore
+            node scripts/configure-android-signing.js
+            echo "SIGNING=release" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret — APK is signed with the debug key. Add a release keystore before distributing widely."
+            echo "SIGNING=debug" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build release APK
+        working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,armeabi-v7a,x86_64
+
+      - name: Collect APK
+        id: apk
+        run: |
+          SRC=$(ls android/app/build/outputs/apk/release/*.apk | head -n1)
+          OUT="CycleWise-${{ steps.version.outputs.tag }}.apk"
+          cp "$SRC" "$OUT"
+          sha256sum "$OUT" > "$OUT.sha256"
+          echo "file=$OUT" >> "$GITHUB_OUTPUT"
+          echo "size=$(du -h "$OUT" | cut -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.apk.outputs.file }}
+          path: |
+            ${{ steps.apk.outputs.file }}
+            ${{ steps.apk.outputs.file }}.sha256
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: CycleWise ${{ steps.version.outputs.tag }}
+          prerelease: ${{ inputs.prerelease == true }}
+          generate_release_notes: true
+          files: |
+            ${{ steps.apk.outputs.file }}
+            ${{ steps.apk.outputs.file }}.sha256
+          body: |
+            ## 📱 Install on Android
+            1. Download **${{ steps.apk.outputs.file }}** (${{ steps.apk.outputs.size }}) below on your phone.
+            2. Open it and allow “Install unknown apps” for your browser or files app if asked.
+            3. Open CycleWise.
+
+            Version ${{ steps.version.outputs.app_version }} · build ${{ steps.version.outputs.version_code }} · signing: ${{ env.SIGNING }}

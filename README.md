@@ -48,6 +48,26 @@ If the server hasn't been migrated yet, sync keeps working: it detects the missi
 - `npm run typecheck` runs the TypeScript checks.
 - `npm run test:engine` runs the unit tests for the prediction engine and the date maths.
 
+## Android APK releases
+
+`.github/workflows/android-release.yml` builds a release APK on GitHub Actions and attaches it to a GitHub Release. No Expo account is needed.
+
+- **Push a tag** such as `v2.0.1` (`git tag v2.0.1 && git push origin v2.0.1`) to publish release `v2.0.1`.
+- **Or run it by hand:** open the **Actions** tab, choose **Android APK release**, then **Run workflow**. The release is named `v<version>-build<n>`.
+
+Every build gets a higher `versionCode`, so each new APK installs over the previous one.
+
+**Build settings:** Settings → Secrets and variables → Actions → **Variables**: `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_ANON_KEY` and, if you use Sentry, `EXPO_PUBLIC_SENTRY_DSN`.
+
+**Signing:** without signing secrets the APK is signed with the debug key. That is fine for testing, but Android refuses to update an app when the signing key changes, so set up a release key before sharing widely:
+
+```bash
+keytool -genkeypair -v -keystore cyclewise.keystore -alias cyclewise -keyalg RSA -keysize 2048 -validity 10000
+base64 -w0 cyclewise.keystore   # paste the output into the ANDROID_KEYSTORE_BASE64 secret
+```
+
+Then add these secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Keep the keystore file somewhere safe: if you lose it, you can't ship updates to people who already installed the app.
+
 ## Architecture
 
 ```
