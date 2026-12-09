@@ -37,8 +37,21 @@ create table if not exists public.daily_logs (
   water_ml integer,
   note text,
   updated_at timestamptz default now(),
-  unique (user_id, log_date)
+  constraint daily_logs_user_id_log_date_key unique (user_id, log_date)
 );
+
+-- Older projects created `tests` as text and had no (user_id, log_date) uniqueness.
+do $$
+begin
+  if (select data_type from information_schema.columns
+      where table_schema = 'public' and table_name = 'daily_logs' and column_name = 'tests') = 'text' then
+    alter table public.daily_logs
+      alter column tests type jsonb using (case when tests is null or tests = '' then null else tests::jsonb end);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'daily_logs_user_id_log_date_key') then
+    alter table public.daily_logs add constraint daily_logs_user_id_log_date_key unique (user_id, log_date);
+  end if;
+end $$;
 
 create index if not exists daily_logs_user_updated on public.daily_logs (user_id, updated_at);
 

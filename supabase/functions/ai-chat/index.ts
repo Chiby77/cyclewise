@@ -22,7 +22,7 @@ Deno.serve(async (req: Request) => {
 
   try {
     const apiKey = Deno.env.get('GROQ_API_KEY');
-    if (!apiKey) return json({ error: 'GROQ_API_KEY is not set' }, 500);
+    if (!apiKey || apiKey === 'placeholder') return json({ error: 'GROQ_API_KEY is not set' }, 500);
 
     const body = await req.json().catch(() => null);
     const messages: Msg[] = Array.isArray(body?.messages) ? body.messages : [];
