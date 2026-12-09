@@ -1,45 +1,69 @@
+/**
+ * CycleWise design tokens. Mirrors `tailwind.config.js` — keep both in sync.
+ *
+ * Meaning is consistent everywhere:
+ *   rose   = period (logged = solid, predicted = soft/dashed)
+ *   teal   = fertile window
+ *   violet = ovulation
+ *   amber  = attention (late period, safety notes)
+ */
+export const palette = {
+  rose: '#E8467C',
+  roseDark: '#C9305F',
+  roseSoft: '#FDEFF3',
+  roseMid: '#F9C9D7',
+  teal: '#12A594',
+  tealSoft: '#E3F6F3',
+  violet: '#7C5CFA',
+  violetSoft: '#EFEBFF',
+  amber: '#C26A06',
+  amberSoft: '#FFF4E0',
+  blue: '#3B82F6',
+  blueSoft: '#E8F1FE',
+  green: '#16A34A',
+  red: '#DC2626',
 
+  canvas: '#FAF6F7',
+  surface: '#FFFFFF',
+  surface2: '#F5EFF1',
+  line: '#EFE5E9',
+  ink: '#1F1A1E',
+  muted: '#8B7F87',
 
-export const colors = {
-  pinkPrimary: '#F06292',
-  pinkDark: '#E91E63',
-  pinkLight: '#FCE4EC',
-  pinkSoft: '#FDEEF5',
-  pinkPastel: '#F48FB1',
-  pinkPastelLight: '#F8BBD0',
-  teal: '#26C6DA',
-  tealDark: '#00ACC1',
-  tealLight: '#E0F7FA',
-  lightBlue: '#E1F5FE',
-  bg: '#F2F2F7',
-  card: '#FFFFFF',
-  text: '#1C1C1E',
-  muted: '#8E8E93',
-  amber: '#B45309',
-  amberBg: '#FEF3C7',
-  blue: '#2196F3',
-  blueDark: '#1E88E5',
-  blueLight: '#42A5F5',
-
-  darkBg: '#121214',
-  darkCard: '#1E1E22',
-  darkText: '#F3F4F6',
-  darkMuted: '#9CA3AF',
-  darkBorder: '#374151',
-  darkPinkPrimary: '#EC407A',
-  darkTeal: '#00ACC1',
+  dCanvas: '#141013',
+  dSurface: '#1E191D',
+  dSurface2: '#2A2328',
+  dLine: '#352C32',
+  dInk: '#F5EFF2',
+  dMuted: '#A89BA4',
+  dRose: '#F0628F',
+  dRoseSoft: '#3A1E2A',
+  dTealSoft: '#173330',
+  dVioletSoft: '#2A2342',
+  dAmberSoft: '#3A2A12',
 };
+
+export type ThemeColors = ReturnType<typeof getThemeColors>;
 
 export function getThemeColors(isDark: boolean) {
   return {
-    bg: isDark ? colors.darkBg : colors.bg,
-    card: isDark ? colors.darkCard : colors.card,
-    text: isDark ? colors.darkText : colors.text,
-    muted: isDark ? colors.darkMuted : colors.muted,
-    border: isDark ? colors.darkBorder : '#E5E7EB',
-    pinkPrimary: isDark ? colors.darkPinkPrimary : colors.pinkPrimary,
-    teal: isDark ? colors.darkTeal : colors.teal,
-    gradientHeader: isDark ? (['#880E4F', '#4A148C'] as const) : (['#F06292', '#E91E63'] as const),
-    gradientCard: isDark ? (['#1E1E22', '#2A2A30'] as const) : (['#FFFFFF', '#FDEEF5'] as const),
+    isDark,
+    canvas: isDark ? palette.dCanvas : palette.canvas,
+    surface: isDark ? palette.dSurface : palette.surface,
+    surface2: isDark ? palette.dSurface2 : palette.surface2,
+    line: isDark ? palette.dLine : palette.line,
+    ink: isDark ? palette.dInk : palette.ink,
+    muted: isDark ? palette.dMuted : palette.muted,
+    rose: isDark ? palette.dRose : palette.rose,
+    roseSoft: isDark ? palette.dRoseSoft : palette.roseSoft,
+    teal: palette.teal,
+    tealSoft: isDark ? palette.dTealSoft : palette.tealSoft,
+    violet: palette.violet,
+    violetSoft: isDark ? palette.dVioletSoft : palette.violetSoft,
+    amber: isDark ? '#F5A524' : palette.amber,
+    amberSoft: isDark ? palette.dAmberSoft : palette.amberSoft,
+    blue: palette.blue,
+    onPrimary: '#FFFFFF',
+    heroGradient: (isDark ? ['#3A1630', '#1E191D'] : ['#FFE3EC', '#FAF6F7']) as readonly [string, string],
   };
 }

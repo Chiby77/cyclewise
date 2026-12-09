@@ -1,87 +1,58 @@
-import React from 'react';
-import { View, Text, Pressable, Alert } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
-import { Mascot } from '@/components/Mascot';
+import React, { useEffect, useState } from 'react';
+import { View, Text, Alert } from 'react-native';
+import { Screen, Header, Card, ListRow, Notice } from '@/components/ui';
 import { Icon } from '@/components/Icon';
-import { ICONS } from '@/theme/icon-map';
-import { colors } from '@/theme/colors';
-import type { AppNavigationProp } from '@/navigation/types';
-import { useProfile } from '@/hooks/useProfile';
-import { checkBiometricSupport, authenticateWithBiometrics } from '@/services/biometrics';
+import { useHealth } from '@/context/HealthContext';
+import { useColors } from '@/context/ThemeContext';
+import { tw } from '@/theme/tw';
+import { checkBiometricSupport, authenticateWithBiometrics, BiometricStatus } from '@/services/biometrics';
 
 export function LockAppScreen() {
-  const navigation = useNavigation<AppNavigationProp>();
-  const { profile, updateProfile } = useProfile();
-  const locked = Boolean(profile?.app_lock_enabled);
+  const c = useColors();
+  const { profile, updateProfile } = useHealth();
+  const locked = profile.app_lock_enabled;
+  const [support, setSupport] = useState<BiometricStatus | null>(null);
 
-  const toggleLock = async () => {
-    if (!locked) {
+  useEffect(() => {
+    checkBiometricSupport().then(setSupport);
+  }, []);
 
-      const support = await checkBiometricSupport();
-      if (!support.hasHardware || !support.isEnrolled) {
-        Alert.alert(
-          'Biometrics Not Available',
-          'Your device does not have biometric hardware or enrollment configured. You can still protect the app with your device passcode.',
-          [
-            { text: 'Cancel', style: 'cancel' },
-            {
-              text: 'Enable Anyway',
-              onPress: () => updateProfile({ app_lock_enabled: true }),
-            },
-          ]
-        );
-        return;
-      }
-
-      const success = await authenticateWithBiometrics('Verify biometric identity to enable app lock');
-      if (success) {
-        updateProfile({ app_lock_enabled: true });
-      }
-    } else {
-
-      const success = await authenticateWithBiometrics('Verify biometric identity to disable app lock');
-      if (success) {
-        updateProfile({ app_lock_enabled: false });
-      }
+  const toggle = async (value: boolean) => {
+    const s = support ?? (await checkBiometricSupport());
+    if (value && !s.canLock) {
+      Alert.alert(
+        'Set up a screen lock first',
+        'App Lock uses your phone’s fingerprint, face unlock or PIN. Add one in your phone’s settings, then come back.'
+      );
+      return;
     }
+    const ok = await authenticateWithBiometrics(value ? 'Confirm to turn on App Lock' : 'Confirm to turn off App Lock');
+    if (ok) updateProfile({ app_lock_enabled: value });
   };
 
   return (
-    <View className="flex-1 bg-bg dark:bg-dark-bg">
-      <SafeAreaView edges={['top']} className="bg-card dark:bg-dark-card border-b border-gray-100 dark:border-dark-border">
-        <View className="flex-row items-center px-4 pb-3 pt-2">
-          <Pressable onPress={() => navigation.goBack()} className="p-1 mr-4 active:opacity-70">
-            <Icon name={ICONS.back} size={22} color={colors.pinkPrimary} />
-          </Pressable>
-          <Text className="text-base font-extrabold text-text dark:text-dark-text">Lock App</Text>
+    <Screen header={<Header title="App lock" />}>
+      <View className="items-center py-6">
+        <View className={`w-20 h-20 rounded-full items-center justify-center ${tw.roseSoftBg}`}>
+          <Icon name={locked ? 'lock-closed' : 'lock-open-outline'} size={34} color={c.rose} />
         </View>
-      </SafeAreaView>
-
-      <View className="mx-4 mt-4 bg-card dark:bg-dark-card rounded-2xl p-4 shadow-sm border border-gray-100 dark:border-dark-border flex-row items-center justify-between">
-        <View className="flex-row items-center gap-3">
-          <View className="w-11 h-11 rounded-xl bg-gray-100 dark:bg-dark-card-hover items-center justify-center">
-            <Icon name={ICONS.key} size={20} color={colors.pinkPrimary} />
-          </View>
-          <View>
-            <Text className="font-bold text-text dark:text-dark-text text-sm">Lock App</Text>
-            <Text className="text-xs text-muted dark:text-dark-muted font-semibold">Enable Face ID / Fingerprint protection</Text>
-          </View>
-        </View>
-        <Pressable
-          onPress={toggleLock}
-          className={`w-12 h-7 rounded-full justify-center ${locked ? 'bg-pink-primary' : 'bg-gray-300 dark:bg-dark-border'}`}
-        >
-          <View
-            className="w-6 h-6 bg-white rounded-full shadow"
-            style={{ marginLeft: locked ? 22 : 2 }}
-          />
-        </Pressable>
+        <Text className={`text-base text-center mt-4 px-6 leading-6 ${tw.ink}`}>
+          Ask for your {support?.label ?? 'fingerprint, face or PIN'} every time CycleWise opens, so no one else can see your
+          health data.
+        </Text>
       </View>
-
-      <View className="flex-1 items-end justify-end pr-4 pb-8">
-        <Mascot />
-      </View>
-    </View>
+      <Card className="py-1">
+        <ListRow icon="finger-print" label="Require unlock" description={locked ? 'On' : 'Off'} toggle={{ value: locked, onChange: toggle }} last />
+      </Card>
+      {support && !support.canLock ? (
+        <Notice tone="amber" icon="warning-outline">
+          Your phone doesn’t have a screen lock set up, so App Lock can’t be turned on yet.
+        </Notice>
+      ) : null}
+      <Text className={`text-xs px-2 leading-4 ${tw.muted}`}>
+        CycleWise also locks again whenever you leave the app. Your data never leaves your phone during unlocking — it’s handled
+        by your phone’s secure hardware.
+      </Text>
+    </Screen>
   );
 }

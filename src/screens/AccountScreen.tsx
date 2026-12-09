@@ -1,285 +1,204 @@
-import React, { useState } from 'react';
-import { View, Text, ScrollView, Pressable, TextInput, Alert } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import React, { useEffect, useState } from 'react';
+import { View, Text, TextInput, Alert, Share } from 'react-native';
+import { Screen, Header, Card, SectionTitle, ListRow, Button, Notice, Sheet } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
-import { useTheme } from '@/context/ThemeContext';
-import { Icon } from '@/components/Icon';
-import { colors } from '@/theme/colors';
+import { useHealth } from '@/context/HealthContext';
+import { tw } from '@/theme/tw';
+import { syncService, SyncState } from '@/services/syncService';
 
 export function AccountScreen() {
-  const navigation = useNavigation<any>();
-  const { userEmail, userName, authProvider, updateProfileName, changePassword, signOut } = useAuth();
-  const { themePreference, setThemePreference } = useTheme();
+  const { userEmail, userName, authProvider, updateProfileName, changePassword, signOut, deleteAllData, isOfflineMode, isCloudAvailable } = useAuth();
+  const { profile, logs } = useHealth();
 
-  const nameParts = (userName || '').split(' ');
-  const [firstName, setFirstName] = useState(nameParts[0] || '');
-  const [surname, setSurname] = useState(nameParts.slice(1).join(' ') || '');
+  const [name, setName] = useState(profile.full_name || userName || '');
+  const [nameMsg, setNameMsg] = useState<string | null>(null);
+  const [savingName, setSavingName] = useState(false);
 
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [isSavingName, setIsSavingName] = useState(false);
-  const [isSavingPassword, setIsSavingPassword] = useState(false);
-  const [nameMessage, setNameMessage] = useState<string | null>(null);
-  const [passwordMessage, setPasswordMessage] = useState<string | null>(null);
+  const [pwSheet, setPwSheet] = useState(false);
+  const [pw, setPw] = useState('');
+  const [pw2, setPw2] = useState('');
+  const [pwMsg, setPwMsg] = useState<string | null>(null);
+  const [savingPw, setSavingPw] = useState(false);
 
-  const handleSaveName = async () => {
-    const combined = `${firstName.trim()} ${surname.trim()}`.trim();
-    if (!combined) {
-      setNameMessage('Name cannot be empty.');
-      return;
-    }
-    setIsSavingName(true);
-    setNameMessage(null);
+  const [deleteSheet, setDeleteSheet] = useState(false);
+  const [deleteText, setDeleteText] = useState('');
+  const [deleting, setDeleting] = useState(false);
+
+  const [sync, setSync] = useState<SyncState>(syncService.getState());
+  useEffect(() => syncService.subscribeState(setSync), []);
+
+  const saveName = async () => {
+    setSavingName(true);
+    setNameMsg(null);
     try {
-      await updateProfileName(combined);
-      setNameMessage('Name saved successfully.');
-    } catch (err: any) {
-      setNameMessage(err?.message || 'Failed to update name.');
+      await updateProfileName(name);
+      setNameMsg('Saved');
+    } catch (e: any) {
+      setNameMsg(e?.message || 'Could not save your name.');
     } finally {
-      setIsSavingName(false);
+      setSavingName(false);
     }
   };
 
-  const handleChangePassword = async () => {
-    if (!password || !confirmPassword) {
-      setPasswordMessage('Enter and confirm your new password.');
-      return;
-    }
-    if (password.length < 6) {
-      setPasswordMessage('Password must be at least 6 characters.');
-      return;
-    }
-    if (password !== confirmPassword) {
-      setPasswordMessage('Passwords do not match.');
-      return;
-    }
-
-    setIsSavingPassword(true);
-    setPasswordMessage(null);
+  const savePassword = async () => {
+    setPwMsg(null);
+    if (pw !== pw2) return setPwMsg('Passwords do not match.');
+    setSavingPw(true);
     try {
-      await changePassword(password);
-      setPasswordMessage('Password changed successfully.');
-      setPassword('');
-      setConfirmPassword('');
-    } catch (err: any) {
-      setPasswordMessage(err?.message || 'Failed to change password.');
+      await changePassword(pw);
+      setPw('');
+      setPw2('');
+      setPwSheet(false);
+      Alert.alert('Password updated', 'Use your new password next time you sign in.');
+    } catch (e: any) {
+      setPwMsg(e?.message || 'Could not change your password.');
     } finally {
-      setIsSavingPassword(false);
+      setSavingPw(false);
     }
   };
 
-  const handleSignOut = () => {
-    Alert.alert('Sign Out', 'Are you sure you want to sign out of CycleWise?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Sign Out',
-        style: 'destructive',
-        onPress: () => signOut(),
+  const exportData = async () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      app: 'CycleWise',
+      profile: {
+        goal: profile.goal,
+        period_length: profile.period_length,
+        cycle_length: profile.cycle_length,
+        luteal_phase: profile.luteal_phase,
+        measurement_system: profile.measurement_system,
+        pregnancy_lmp: profile.pregnancy_lmp,
       },
-    ]);
+      logs: logs.map(({ is_dirty, is_deleted, id, user_id, ...rest }) => rest),
+    };
+    await Share.share({ title: 'CycleWise data export', message: JSON.stringify(payload, null, 2) }).catch(() => {});
   };
+
+  const confirmDelete = async () => {
+    setDeleting(true);
+    try {
+      await deleteAllData();
+    } catch (e: any) {
+      Alert.alert('Could not delete everything', `${e?.message || 'Please check your connection and try again.'}`);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const nameChanged = name.trim() !== (profile.full_name || userName || '');
 
   return (
-    <SafeAreaView className="flex-1 bg-bg dark:bg-dark-bg">
+    <Screen keyboard header={<Header title="Account & data" />}>
+      {isOfflineMode ? (
+        <Notice tone="amber" icon="phone-portrait-outline" title="Offline mode">
+          Your data is only on this phone.{' '}
+          {isCloudAvailable ? 'Sign out, then create an account — everything you’ve logged moves into it automatically.' : ''}
+        </Notice>
+      ) : null}
 
-      <View className="flex-row items-center justify-between px-4 py-3 bg-card dark:bg-dark-card border-b border-gray-200 dark:border-dark-border">
-        <Pressable
-          onPress={() => navigation.goBack()}
-          className="p-2 rounded-full active:opacity-70"
-          hitSlop={10}
-        >
-          <Icon name="arrow-back" size={24} color={colors.pinkPrimary} />
-        </Pressable>
-        <Text className="text-lg font-bold text-text dark:text-dark-text">Account & Settings</Text>
-        <View className="w-8" />
-      </View>
+      <SectionTitle title="Profile" />
+      <Card>
+        <Text className={`text-xs font-bold mb-1.5 ${tw.muted}`}>Name</Text>
+        <TextInput
+          value={name}
+          onChangeText={(t: string) => {
+            setName(t);
+            setNameMsg(null);
+          }}
+          placeholder="Your name"
+          placeholderTextColor="#A89BA4"
+          autoCapitalize="words"
+          className={tw.input}
+          accessibilityLabel="Name"
+        />
+        {nameMsg ? <Text className={`text-sm mt-2 font-semibold ${nameMsg === 'Saved' ? 'text-teal' : 'text-red-600'}`}>{nameMsg}</Text> : null}
+        {nameChanged ? <Button title="Save name" size="sm" onPress={saveName} loading={savingName} className="mt-3 self-start" /> : null}
 
-      <ScrollView className="flex-1 p-4" showsVerticalScrollIndicator={false}>
+        {userEmail ? (
+          <>
+            <Text className={`text-xs font-bold mt-4 mb-1.5 ${tw.muted}`}>Email</Text>
+            <Text className={`text-base ${tw.ink}`}>{userEmail}</Text>
+            <Text className={`text-xs mt-1 ${tw.muted}`}>
+              {authProvider === 'google' ? 'Signed in with Google' : authProvider === 'local' ? 'Offline profile' : 'Signed in with email'}
+            </Text>
+          </>
+        ) : null}
+      </Card>
 
-        <View className="bg-card dark:bg-dark-card rounded-2xl p-4 mb-4 border border-gray-100 dark:border-dark-border gap-3">
-          <Text className="text-xs font-bold text-muted dark:text-dark-muted uppercase tracking-wider">
-            Personal Information
-          </Text>
+      {authProvider === 'password' ? (
+        <Card className="py-1">
+          <ListRow icon="key-outline" label="Change password" onPress={() => setPwSheet(true)} last />
+        </Card>
+      ) : null}
 
-          <View className="gap-1">
-            <Text className="text-xs font-bold text-text dark:text-dark-text">First Name</Text>
-            <TextInput
-              value={firstName}
-              onChangeText={setFirstName}
-              placeholder="First name"
-              placeholderTextColor="#9CA3AF"
-              className="border border-gray-200 dark:border-dark-border rounded-xl px-3 py-2.5 bg-gray-50 dark:bg-dark-card-hover text-text dark:text-dark-text text-sm font-semibold"
+      {!isOfflineMode && isCloudAvailable ? (
+        <>
+          <SectionTitle title="Backup" />
+          <Card className="py-1">
+            <ListRow
+              icon="cloud-upload-outline"
+              label="Back up now"
+              description={
+                sync.status === 'error'
+                  ? `Last attempt failed: ${sync.error}`
+                  : sync.lastSyncedAt
+                  ? `Last backup ${new Date(sync.lastSyncedAt).toLocaleString()}`
+                  : 'Not backed up yet'
+              }
+              value={sync.status === 'syncing' ? 'Syncing…' : undefined}
+              onPress={() => syncService.syncPendingData()}
+              last
             />
-          </View>
+          </Card>
+        </>
+      ) : null}
 
-          <View className="gap-1">
-            <Text className="text-xs font-bold text-text dark:text-dark-text">Surname</Text>
-            <TextInput
-              value={surname}
-              onChangeText={setSurname}
-              placeholder="Surname"
-              placeholderTextColor="#9CA3AF"
-              className="border border-gray-200 dark:border-dark-border rounded-xl px-3 py-2.5 bg-gray-50 dark:bg-dark-card-hover text-text dark:text-dark-text text-sm font-semibold"
-            />
-          </View>
+      <SectionTitle title="Your data" />
+      <Card className="py-1">
+        <ListRow icon="download-outline" label="Export my data" description={`${logs.length} logged day${logs.length === 1 ? '' : 's'} as JSON`} onPress={exportData} />
+        <ListRow
+          icon="trash-outline"
+          label="Delete all my data"
+          description={isOfflineMode ? 'Erase everything from this phone' : 'Erase from this phone and your backup'}
+          destructive
+          onPress={() => {
+            setDeleteText('');
+            setDeleteSheet(true);
+          }}
+          last
+        />
+      </Card>
 
-          {nameMessage && (
-            <Text
-              className={`text-xs font-semibold ${
-                nameMessage.includes('successfully') ? 'text-teal-dark' : 'text-pink-dark'
-              }`}
-            >
-              {nameMessage}
-            </Text>
-          )}
+      <Button title="Sign out" icon="log-out-outline" variant="danger" onPress={() => signOut()} className="mt-2" />
 
-          <Pressable
-            onPress={handleSaveName}
-            disabled={isSavingName}
-            className="bg-pink-primary py-2.5 rounded-xl items-center active:opacity-80 mt-1"
-          >
-            <Text className="text-white font-bold text-xs">
-              {isSavingName ? 'Saving...' : 'Save Name Changes'}
-            </Text>
-          </Pressable>
-        </View>
+      <Sheet visible={pwSheet} onClose={() => setPwSheet(false)} title="Change password" footer={<Button title="Update password" onPress={savePassword} loading={savingPw} />}>
+        <TextInput value={pw} onChangeText={setPw} secureTextEntry placeholder="New password (8+ characters)" placeholderTextColor="#A89BA4" className={`${tw.input} mb-3`} textContentType="newPassword" />
+        <TextInput value={pw2} onChangeText={setPw2} secureTextEntry placeholder="Confirm new password" placeholderTextColor="#A89BA4" className={tw.input} textContentType="newPassword" />
+        {pwMsg ? <Text className="text-sm mt-2 font-semibold text-red-600">{pwMsg}</Text> : null}
+      </Sheet>
 
-        <View className="bg-card dark:bg-dark-card rounded-2xl p-4 mb-4 border border-gray-100 dark:border-dark-border gap-3">
-          <Text className="text-xs font-bold text-muted dark:text-dark-muted uppercase tracking-wider">
-            Account Email
-          </Text>
-
-          <View className="gap-1">
-            <Text className="text-xs font-bold text-text dark:text-dark-text">Email Address</Text>
-            <View className="border border-gray-200 dark:border-dark-border rounded-xl px-3 py-2.5 bg-gray-100 dark:bg-dark-card-hover/50 flex-row items-center justify-between">
-              <Text className="text-muted dark:text-dark-muted text-sm font-semibold">
-                {userEmail || 'No email attached'}
-              </Text>
-              <Icon name="lock-closed" size={16} color="#9CA3AF" />
-            </View>
-            <Text className="text-[11px] text-muted dark:text-dark-muted mt-0.5">
-              Email address is locked and cannot be changed here.
-            </Text>
-          </View>
-        </View>
-
-        {authProvider === 'password' && (
-          <View className="bg-card dark:bg-dark-card rounded-2xl p-4 mb-4 border border-gray-100 dark:border-dark-border gap-3">
-            <Text className="text-xs font-bold text-muted dark:text-dark-muted uppercase tracking-wider">
-              Security & Password
-            </Text>
-
-            <View className="gap-1">
-              <Text className="text-xs font-bold text-text dark:text-dark-text">New Password</Text>
-              <TextInput
-                value={password}
-                onChangeText={setPassword}
-                secureTextEntry
-                placeholder="At least 6 characters"
-                placeholderTextColor="#9CA3AF"
-                className="border border-gray-200 dark:border-dark-border rounded-xl px-3 py-2.5 bg-gray-50 dark:bg-dark-card-hover text-text dark:text-dark-text text-sm font-semibold"
-              />
-            </View>
-
-            <View className="gap-1">
-              <Text className="text-xs font-bold text-text dark:text-dark-text">Confirm Password</Text>
-              <TextInput
-                value={confirmPassword}
-                onChangeText={setConfirmPassword}
-                secureTextEntry
-                placeholder="Re-enter new password"
-                placeholderTextColor="#9CA3AF"
-                className="border border-gray-200 dark:border-dark-border rounded-xl px-3 py-2.5 bg-gray-50 dark:bg-dark-card-hover text-text dark:text-dark-text text-sm font-semibold"
-              />
-            </View>
-
-            {passwordMessage && (
-              <Text
-                className={`text-xs font-semibold ${
-                  passwordMessage.includes('successfully') ? 'text-teal-dark' : 'text-pink-dark'
-                }`}
-              >
-                {passwordMessage}
-              </Text>
-            )}
-
-            <Pressable
-              onPress={handleChangePassword}
-              disabled={isSavingPassword}
-              className="bg-gray-800 dark:bg-dark-card-hover py-2.5 rounded-xl items-center active:opacity-80 mt-1"
-            >
-              <Text className="text-white font-bold text-xs">
-                {isSavingPassword ? 'Updating...' : 'Update Password'}
-              </Text>
-            </Pressable>
-          </View>
-        )}
-
-        <View className="bg-card dark:bg-dark-card rounded-2xl p-4 mb-4 border border-gray-100 dark:border-dark-border gap-3">
-          <Text className="text-xs font-bold text-muted dark:text-dark-muted uppercase tracking-wider">
-            Appearance & Theme
-          </Text>
-
-          <View className="flex-row bg-gray-100 dark:bg-dark-card-hover p-1 rounded-xl">
-            {(['system', 'light', 'dark'] as const).map((pref) => {
-              const isSelected = themePreference === pref;
-              return (
-                <Pressable
-                  key={pref}
-                  onPress={() => setThemePreference(pref)}
-                  className={`flex-1 py-2 rounded-lg items-center ${
-                    isSelected ? 'bg-white dark:bg-dark-card shadow-sm' : ''
-                  }`}
-                >
-                  <Text
-                    className={`text-xs font-bold capitalize ${
-                      isSelected ? 'text-pink-primary' : 'text-muted dark:text-dark-muted'
-                    }`}
-                  >
-                    {pref}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-
-        <View className="bg-card dark:bg-dark-card rounded-2xl p-2 mb-6 border border-gray-100 dark:border-dark-border">
-          <Pressable
-            onPress={() => navigation.navigate('Terms')}
-            className="flex-row items-center justify-between p-3 border-b border-gray-100 dark:border-dark-border active:opacity-70"
-          >
-            <View className="flex-row items-center gap-3">
-              <Icon name="document-text" size={20} color={colors.pinkPrimary} />
-              <Text className="text-xs font-bold text-text dark:text-dark-text">Terms & Conditions</Text>
-            </View>
-            <Icon name="chevron-forward" size={18} color="#9CA3AF" />
-          </Pressable>
-
-          <Pressable
-            onPress={() => navigation.navigate('PrivacyPolicy')}
-            className="flex-row items-center justify-between p-3 border-b border-gray-100 dark:border-dark-border active:opacity-70"
-          >
-            <View className="flex-row items-center gap-3">
-              <Icon name="shield-checkmark" size={20} color={colors.teal} />
-              <Text className="text-xs font-bold text-text dark:text-dark-text">Privacy Policy</Text>
-            </View>
-            <Icon name="chevron-forward" size={18} color="#9CA3AF" />
-          </Pressable>
-
-          <Pressable
-            onPress={handleSignOut}
-            className="flex-row items-center justify-between p-3 active:opacity-70"
-          >
-            <View className="flex-row items-center gap-3">
-              <Icon name="log-out" size={20} color="#E91E63" />
-              <Text className="text-xs font-bold text-pink-dark">Sign Out</Text>
-            </View>
-            <Icon name="chevron-forward" size={18} color="#E91E63" />
-          </Pressable>
-        </View>
-      </ScrollView>
-    </SafeAreaView>
+      <Sheet
+        visible={deleteSheet}
+        onClose={() => setDeleteSheet(false)}
+        title="Delete all data?"
+        footer={
+          <Button
+            title="Delete everything"
+            variant="danger"
+            disabled={deleteText.trim().toUpperCase() !== 'DELETE'}
+            loading={deleting}
+            onPress={confirmDelete}
+          />
+        }
+      >
+        <Text className={`text-sm leading-5 mb-4 ${tw.ink}`}>
+          This permanently erases your periods, logs and settings{isOfflineMode ? ' from this phone' : ' from this phone and from your backup'}, then
+          signs you out. It can't be undone. Consider exporting first.
+        </Text>
+        <Text className={`text-xs font-bold mb-1.5 ${tw.muted}`}>Type DELETE to confirm</Text>
+        <TextInput value={deleteText} onChangeText={setDeleteText} autoCapitalize="characters" placeholder="DELETE" placeholderTextColor="#A89BA4" className={tw.input} />
+        <View className="h-2" />
+      </Sheet>
+    </Screen>
   );
 }
