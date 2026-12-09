@@ -3,8 +3,9 @@ name: Android APK release
 # Builds a release APK on GitHub's runners (no Expo/EAS account needed) and
 # attaches it to a GitHub Release.
 #
-#   • Push a tag like v2.0.1          → release "v2.0.1"
-#   • Actions tab → "Run workflow"    → release "v<app version>-build<run number>"
+#   • Bump "version" in app.json on main → release "v<version>"
+#   • Push a tag like v2.0.1             → release "v2.0.1"
+#   • Actions tab → "Run workflow"       → release "v<app version>-build<run number>"
 #
 # Repository variables (Settings → Secrets and variables → Actions → Variables):
 #   EXPO_PUBLIC_SUPABASE_URL, EXPO_PUBLIC_SUPABASE_ANON_KEY, EXPO_PUBLIC_SENTRY_DSN (optional)
@@ -13,6 +14,8 @@ name: Android APK release
 
 on:
   push:
+    branches: [main]
+    paths: ['app.json', '.github/workflows/android-release.yml']
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -69,6 +72,8 @@ jobs:
           APP_VERSION=$(node -p "require('./app.json').expo.version")
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             TAG="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            TAG="v${APP_VERSION}"
           else
             TAG="v${APP_VERSION}-build${GITHUB_RUN_NUMBER}"
           fi

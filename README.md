@@ -52,6 +52,7 @@ If the server hasn't been migrated yet, sync keeps working: it detects the missi
 
 `.github/workflows/android-release.yml` builds a release APK on GitHub Actions and attaches it to a GitHub Release. No Expo account is needed.
 
+- **Bump `version` in `app.json`** and push to `main` to publish release `v<version>`. Re-runs for the same version replace its APK.
 - **Push a tag** such as `v2.0.1` (`git tag v2.0.1 && git push origin v2.0.1`) to publish release `v2.0.1`.
 - **Or run it by hand:** open the **Actions** tab, choose **Android APK release**, then **Run workflow**. The release is named `v<version>-build<n>`.
 
