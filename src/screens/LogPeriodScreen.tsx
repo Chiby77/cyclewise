@@ -1,92 +1,45 @@
-import React, { useState } from 'react';
-import { View, Text, Pressable, ScrollView } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import React, { useMemo, useRef, useState } from 'react';
+import { View, Text, ScrollView } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
-import { Mascot } from '@/components/Mascot';
-import { Icon } from '@/components/Icon';
-import { ICONS } from '@/theme/icon-map';
-import { colors } from '@/theme/colors';
+import { Header, Footer, Button } from '@/components/ui';
+import { DayCell } from '@/components/DayCell';
 import type { AppNavigationProp } from '@/navigation/types';
 import { useHealth } from '@/context/HealthContext';
+import { tw } from '@/theme/tw';
+import { addDaysKey, dayOfMonth, fromKey, monthGrid, monthLabel, weekdayLabels } from '@/lib/dates';
 
-import { getMonthGrid, formatMonthYear, formatDateKey } from '@/utils/calendarGrid';
-
-const HEADERS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
-
-function MonthGrid({
-  year,
-  monthIndex,
-  selected,
-  onToggle,
-}: {
-  year: number;
-  monthIndex: number;
-  selected: Set<string>;
-  onToggle: (key: string) => void;
-}) {
-  const weeks = getMonthGrid(year, monthIndex);
-  const label = formatMonthYear(year, monthIndex);
-
-  return (
-    <View className="mb-4 bg-card dark:bg-dark-card p-4 rounded-2xl border border-gray-100 dark:border-dark-border">
-      <Text className="text-center font-extrabold text-text dark:text-dark-text mb-3">{label}</Text>
-      <View className="flex-row mb-1">
-        {HEADERS.map((h) => (
-          <Text key={h} className="flex-1 text-center text-[10px] font-bold text-muted dark:text-dark-muted">
-            {h}
-          </Text>
-        ))}
-      </View>
-      {weeks.map((week, wi) => (
-        <View key={wi} className="flex-row mb-1">
-          {week.map((day, di) => {
-            if (!day) return <View key={di} className="flex-1" />;
-            const key = formatDateKey(year, monthIndex, day);
-            const isSel = selected.has(key);
-            return (
-              <View key={di} className="flex-1 items-center py-0.5">
-                <Text className={`text-xs font-bold mb-0.5 ${isSel ? 'text-pink-primary' : 'text-text dark:text-dark-text'}`}>
-                  {day}
-                </Text>
-                <Pressable
-                  onPress={() => onToggle(key)}
-                  className={`w-6 h-6 rounded-full border-2 items-center justify-center ${
-                    isSel ? 'border-pink-primary bg-pink-primary' : 'border-gray-300 dark:border-dark-border bg-white dark:bg-dark-card'
-                  }`}
-                >
-                  {isSel && <Icon name={ICONS.check} size={12} color="white" />}
-                </Pressable>
-              </View>
-            );
-          })}
-        </View>
-      ))}
-    </View>
-  );
-}
+const MONTHS_BACK = 6;
 
 export function LogPeriodScreen() {
   const navigation = useNavigation<AppNavigationProp>();
-  const { periodDays, setPeriodDates } = useHealth();
+  const { today, periodDates, setPeriodDates, model, dayInfo } = useHealth();
+  const [selected, setSelected] = useState<Set<string>>(() => new Set(periodDates));
+  const scrollRef = useRef<any>(null);
+  const scrolledOnce = useRef(false);
 
-  const [selected, setSelected] = useState<Set<string>>(() => new Set(periodDays));
-
-  // Display previous month, current month, and next month
-  const monthsToDisplay = React.useMemo(() => {
-    const now = new Date();
-    const result: { year: number; monthIndex: number }[] = [];
-    for (let offset = -1; offset <= 1; offset++) {
-      const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
-      result.push({ year: d.getFullYear(), monthIndex: d.getMonth() });
-    }
-    return result;
-  }, []);
+  const months = useMemo(() => {
+    const t = fromKey(today);
+    return Array.from({ length: MONTHS_BACK + 1 }, (_, i) => {
+      const d = new Date(t.getFullYear(), t.getMonth() - MONTHS_BACK + i, 1);
+      return { year: d.getFullYear(), month: d.getMonth() };
+    });
+  }, [today]);
 
   const toggle = (key: string) => {
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(key)) {
         next.delete(key);
+        return next;
+      }
+      const isolated = !prev.has(addDaysKey(key, -1)) && !prev.has(addDaysKey(key, 1)) && !prev.has(addDaysKey(key, -2));
+      if (isolated) {
+        // A new period: pre-fill the usual length (never into the future) — people can untick extra days.
+        for (let i = 0; i < model.avgPeriodLength; i++) {
+          const d = addDaysKey(key, i);
+          if (d > today) break;
+          next.add(d);
+        }
       } else {
         next.add(key);
       }
@@ -94,55 +47,65 @@ export function LogPeriodScreen() {
     });
   };
 
-  const handleSave = async () => {
-    await setPeriodDates(Array.from(selected));
+  const changed =
+    selected.size !== periodDates.length || periodDates.some((d) => !selected.has(d));
+
+  const save = () => {
+    setPeriodDates(Array.from(selected));
     navigation.goBack();
   };
 
   return (
-    <View className="flex-1 bg-bg dark:bg-dark-bg">
-      <SafeAreaView edges={['top']} className="bg-card dark:bg-dark-card border-b border-gray-100 dark:border-dark-border">
-        <View className="flex-row items-center justify-between px-4 pb-3 pt-2">
-          <Pressable onPress={() => navigation.goBack()} className="p-1 active:opacity-70">
-            <Icon name={ICONS.back} size={22} color={colors.pinkPrimary} />
-          </Pressable>
-          <Text className="text-base font-extrabold text-text dark:text-dark-text">Log Period</Text>
-          <Pressable
-            onPress={() => {
-              const now = new Date();
-              const todayKey = formatDateKey(now.getFullYear(), now.getMonth(), now.getDate());
-              toggle(todayKey);
-            }}
-            className="px-3 py-1.5 rounded-full border border-gray-200 dark:border-dark-border active:opacity-70"
-          >
-            <Text className="text-xs font-bold text-pink-primary">Today</Text>
-          </Pressable>
-        </View>
-      </SafeAreaView>
-
-      <ScrollView className="flex-1 px-4" contentContainerClassName="py-3 pb-32" showsVerticalScrollIndicator={false}>
-        <View className="flex-row justify-end mb-2">
-          <Mascot />
-        </View>
-        {monthsToDisplay.map(({ year, monthIndex }) => (
-          <MonthGrid
-            key={`${year}-${monthIndex}`}
-            year={year}
-            monthIndex={monthIndex}
-            selected={selected}
-            onToggle={toggle}
-          />
+    <View className={`flex-1 ${tw.canvas}`}>
+      <Header title="Period dates" subtitle="Tap the days you bled" back="close" />
+      <ScrollView
+        ref={scrollRef}
+        className="flex-1"
+        contentContainerClassName="px-4 pb-6"
+        onContentSizeChange={() => {
+          if (scrolledOnce.current) return;
+          scrolledOnce.current = true;
+          scrollRef.current?.scrollToEnd({ animated: false });
+        }}
+        showsVerticalScrollIndicator={false}
+      >
+        <Text className={`text-sm mb-3 leading-5 ${tw.muted}`}>
+          Tapping the first day of a period fills in your usual {model.avgPeriodLength} days. Tap any day to add or remove it.
+        </Text>
+        {months.map(({ year, month }) => (
+          <View key={`${year}-${month}`} className={`${tw.card} p-3 mb-3`}>
+            <Text className={`text-base font-extrabold mb-2 ml-1 ${tw.ink}`}>{monthLabel(year, month)}</Text>
+            <View className="flex-row mb-1">
+              {weekdayLabels(1).map((d) => (
+                <Text key={d} className={`flex-1 text-center text-[11px] font-bold ${tw.muted}`}>
+                  {d.charAt(0)}
+                </Text>
+              ))}
+            </View>
+            {monthGrid(year, month, 1).map((week, wi) => (
+              <View key={wi} className="flex-row mb-1">
+                {week.map((d, di) => (
+                  <View key={di} className="flex-1 items-center">
+                    {d ? (
+                      <DayCell
+                        label={String(dayOfMonth(d))}
+                        kind={selected.has(d) ? 'period' : dayInfo(d).kind === 'predictedPeriod' ? 'predictedPeriod' : 'none'}
+                        isToday={d === today}
+                        disabled={d > today}
+                        onPress={() => toggle(d)}
+                        size={38}
+                      />
+                    ) : null}
+                  </View>
+                ))}
+              </View>
+            ))}
+          </View>
         ))}
       </ScrollView>
-
-      <SafeAreaView edges={['bottom']} className="absolute bottom-0 left-0 right-0 bg-card dark:bg-dark-card border-t border-gray-100 dark:border-dark-border px-4 pt-4">
-        <Pressable
-          onPress={handleSave}
-          className="w-full py-4 rounded-full bg-pink-primary items-center shadow-md mb-4 active:opacity-90"
-        >
-          <Text className="text-white text-base font-bold">Save Changes</Text>
-        </Pressable>
-      </SafeAreaView>
+      <Footer>
+        <Button title={changed ? 'Save period dates' : 'Done'} icon="checkmark" onPress={changed ? save : () => navigation.goBack()} />
+      </Footer>
     </View>
   );
 }

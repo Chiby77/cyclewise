@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, Pressable, Modal, Switch, ScrollView, Alert } from 'react-native';
+import { View, Text, Pressable } from 'react-native';
+import { Button, ListRow, Notice, Sheet } from '@/components/ui';
 import { Icon } from '@/components/Icon';
-import { ICONS } from '@/theme/icon-map';
-import { colors } from '@/theme/colors';
-import { useTheme } from '@/context/ThemeContext';
+import { useColors } from '@/context/ThemeContext';
+import { tw } from '@/theme/tw';
 import {
   type ProductType,
   type PadReminderConfig,
@@ -11,192 +11,128 @@ import {
   savePadReminderConfig,
   PRODUCT_LIMITS,
 } from '@/services/padReminderService';
+import { requestNotificationPermissions } from '@/services/notifications';
 
 interface Props {
   visible: boolean;
   onClose: () => void;
   isPeriodActive: boolean;
   isHeavyFlow?: boolean;
+  onSaved?: (config: PadReminderConfig) => void;
 }
 
-export function PadReminderModal({ visible, onClose, isPeriodActive, isHeavyFlow = false }: Props) {
-  const { isDark, themeColors } = useTheme();
+const PRODUCTS: ProductType[] = ['Pad', 'Tampon', 'Cup'];
+
+export function PadReminderModal({ visible, onClose, isPeriodActive, isHeavyFlow = false, onSaved }: Props) {
+  const c = useColors();
   const [config, setConfig] = useState<PadReminderConfig | null>(null);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (visible) {
-      getPadReminderConfig().then(setConfig);
-    }
+    if (visible) getPadReminderConfig().then(setConfig);
   }, [visible]);
 
   if (!config) return null;
-
-  const handleSelectProduct = (p: ProductType) => {
-    let nextInterval = config.intervalHours;
-
-    if (p === 'Tampon' && nextInterval > 8) {
-      nextInterval = 8;
-    }
-    setConfig({
-      ...config,
-      productType: p,
-      intervalHours: nextInterval || PRODUCT_LIMITS[p].default,
-    });
-  };
-
-  const handleAdjustInterval = (delta: number) => {
-    const limits = PRODUCT_LIMITS[config.productType];
-    const nextVal = config.intervalHours + delta;
-    if (nextVal < limits.min || nextVal > limits.max) return;
-
-    if (config.productType === 'Tampon' && nextVal > 8) {
-      Alert.alert('Safety Limit', 'Tampons must not be worn longer than 8 hours due to TSS risks.');
-      return;
-    }
-
-    setConfig({ ...config, intervalHours: nextVal });
-  };
-
-  const handleSave = async () => {
-    await savePadReminderConfig(config, isPeriodActive, isHeavyFlow);
-    onClose();
-  };
-
   const limits = PRODUCT_LIMITS[config.productType];
 
+  const selectProduct = (p: ProductType) => {
+    const lim = PRODUCT_LIMITS[p];
+    setConfig({ ...config, productType: p, intervalHours: Math.min(lim.max, Math.max(lim.min, config.intervalHours)) });
+  };
+
+  const adjust = (delta: number) => {
+    const next = config.intervalHours + delta;
+    if (next < limits.min || next > limits.max) return;
+    setConfig({ ...config, intervalHours: next });
+  };
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      if (config.enabled) await requestNotificationPermissions();
+      const saved = await savePadReminderConfig(config, isPeriodActive, isHeavyFlow);
+      onSaved?.(saved);
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View className="flex-1 bg-black/60 justify-end">
-        <View className="bg-card dark:bg-dark-card rounded-t-3xl p-6 border-t border-gray-100 dark:border-dark-border max-h-[90%]">
-          <View className="flex-row items-center justify-between pb-4 border-b border-gray-100 dark:border-dark-border">
-            <View className="flex-row items-center gap-2">
-              <Icon name={ICONS.notifications} size={22} color={colors.pinkPrimary} />
-              <Text className="text-lg font-extrabold text-text dark:text-dark-text">Product Reminders</Text>
-            </View>
-            <Pressable onPress={onClose} className="p-1 active:opacity-70">
-              <Icon name={ICONS.back} size={20} color={isDark ? themeColors.text : colors.text} />
+    <Sheet
+      visible={visible}
+      onClose={onClose}
+      title="Change reminders"
+      footer={<Button title="Save" onPress={save} loading={saving} />}
+    >
+      <ListRow
+        icon="notifications-outline"
+        label="Remind me to change"
+        description="Only while you're on your period"
+        toggle={{ value: config.enabled, onChange: (v) => setConfig({ ...config, enabled: v }) }}
+      />
+
+      <Text className={`text-xs font-extrabold uppercase tracking-wider mt-4 mb-2 ${tw.muted}`}>I'm using</Text>
+      <View className="flex-row gap-2 mb-2">
+        {PRODUCTS.map((p) => {
+          const active = config.productType === p;
+          return (
+            <Pressable
+              key={p}
+              onPress={() => selectProduct(p)}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: active }}
+              className={`flex-1 py-3 rounded-2xl items-center border-2 ${
+                active ? 'border-rose dark:border-rose-night bg-rose-soft dark:bg-rose-night-soft' : `${tw.border} ${tw.surface2}`
+              }`}
+            >
+              <Text className={`text-sm font-bold ${active ? tw.rose : tw.ink}`}>{p}</Text>
             </Pressable>
+          );
+        })}
+      </View>
+      <Text className={`text-xs mb-4 ${tw.muted}`}>{limits.desc}</Text>
+
+      <View className={`rounded-2xl p-4 mb-3 ${tw.surface2}`}>
+        <Text className={`text-xs font-bold uppercase ${tw.muted}`}>Remind me every</Text>
+        <View className="flex-row items-center justify-between mt-2">
+          <Text className={`text-2xl font-black ${tw.ink}`}>
+            {config.intervalHours} hour{config.intervalHours === 1 ? '' : 's'}
+          </Text>
+          <View className="flex-row gap-2">
+            {[-1, 1].map((d) => (
+              <Pressable
+                key={d}
+                onPress={() => adjust(d)}
+                accessibilityLabel={d < 0 ? 'Fewer hours' : 'More hours'}
+                className={`w-10 h-10 rounded-full items-center justify-center ${tw.surface} active:opacity-70`}
+              >
+                <Icon name={d < 0 ? 'remove' : 'add'} size={20} color={c.ink} />
+              </Pressable>
+            ))}
           </View>
-
-          <ScrollView showsVerticalScrollIndicator={false} className="py-4">
-
-            <View className="flex-row items-center justify-between py-3 border-b border-gray-100 dark:border-dark-border">
-              <View>
-                <Text className="text-sm font-bold text-text dark:text-dark-text">Change Reminders</Text>
-                <Text className="text-xs text-muted dark:text-dark-muted font-semibold">
-                  Only active during your logged period
-                </Text>
-              </View>
-              <Switch
-                value={config.enabled}
-                onValueChange={(val) => setConfig({ ...config, enabled: val })}
-                trackColor={{ false: '#D1D5DB', true: colors.pinkPrimary }}
-              />
-            </View>
-
-            <Text className="text-xs font-extrabold text-muted dark:text-dark-muted tracking-wider uppercase mt-4 mb-2">
-              Select Product Type
-            </Text>
-            <View className="flex-row gap-2 mb-2">
-              {(['Pad', 'Tampon', 'Cup'] as ProductType[]).map((p) => {
-                const isSelected = config.productType === p;
-                return (
-                  <Pressable
-                    key={p}
-                    onPress={() => handleSelectProduct(p)}
-                    className={`flex-1 py-3 rounded-2xl items-center border ${
-                      isSelected
-                        ? 'border-pink-primary bg-pink-light dark:bg-dark-card-hover'
-                        : 'border-gray-200 dark:border-dark-border bg-white dark:bg-dark-card'
-                    } active:opacity-80`}
-                  >
-                    <Text
-                      className={`text-sm font-bold ${
-                        isSelected ? 'text-pink-primary' : 'text-text dark:text-dark-text'
-                      }`}
-                    >
-                      {p}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-            <Text className="text-xs text-muted dark:text-dark-muted font-semibold mb-4">
-              {limits.desc}
-            </Text>
-
-            <View className="bg-bg dark:bg-dark-bg p-4 rounded-2xl mb-4 border border-gray-100 dark:border-dark-border">
-              <Text className="text-xs font-bold text-muted dark:text-dark-muted uppercase mb-1">
-                Reminder Interval
-              </Text>
-              <View className="flex-row items-center justify-between mt-2">
-                <Text className="text-2xl font-black text-text dark:text-dark-text">
-                  Every {config.intervalHours} hour{config.intervalHours > 1 ? 's' : ''}
-                </Text>
-                <View className="flex-row items-center gap-2">
-                  <Pressable
-                    onPress={() => handleAdjustInterval(-1)}
-                    disabled={config.intervalHours <= limits.min}
-                    className="w-10 h-10 rounded-full bg-card dark:bg-dark-card border border-gray-200 dark:border-dark-border items-center justify-center active:opacity-70"
-                  >
-                    <Text className="text-lg font-extrabold text-text dark:text-dark-text">−</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => handleAdjustInterval(1)}
-                    disabled={config.intervalHours >= limits.max}
-                    className="w-10 h-10 rounded-full bg-card dark:bg-dark-card border border-gray-200 dark:border-dark-border items-center justify-center active:opacity-70"
-                  >
-                    <Text className="text-lg font-extrabold text-text dark:text-dark-text">+</Text>
-                  </Pressable>
-                </View>
-              </View>
-
-              {config.productType === 'Tampon' && (
-                <View className="mt-3 p-2.5 bg-amber-50 dark:bg-amber-950/40 rounded-xl border border-amber-200 dark:border-amber-800">
-                  <Text className="text-xs font-bold text-amber-700 dark:text-amber-300">
-                    🛡️ TSS Safety Limit: Tampons cannot be set beyond 8 hours.
-                  </Text>
-                </View>
-              )}
-            </View>
-
-            <View className="flex-row items-center justify-between py-3 border-b border-gray-100 dark:border-dark-border">
-              <View className="flex-1 pr-2">
-                <Text className="text-sm font-bold text-text dark:text-dark-text">Adjust on Heavy Flow Days</Text>
-                <Text className="text-xs text-muted dark:text-dark-muted font-semibold">
-                  Reminds 1 hour earlier on heavy flow logs
-                </Text>
-              </View>
-              <Switch
-                value={config.scaleForHeavyFlow}
-                onValueChange={(val) => setConfig({ ...config, scaleForHeavyFlow: val })}
-                trackColor={{ false: '#D1D5DB', true: colors.pinkPrimary }}
-              />
-            </View>
-
-            <View className="flex-row items-center justify-between py-3 border-b border-gray-100 dark:border-dark-border">
-              <View className="flex-1 pr-2">
-                <Text className="text-sm font-bold text-text dark:text-dark-text">Quiet Hours (10 PM – 7 AM)</Text>
-                <Text className="text-xs text-muted dark:text-dark-muted font-semibold">
-                  Silences routine alerts (Tampon 8h limit is never silenced)
-                </Text>
-              </View>
-              <Switch
-                value={config.quietHoursEnabled}
-                onValueChange={(val) => setConfig({ ...config, quietHoursEnabled: val })}
-                trackColor={{ false: '#D1D5DB', true: colors.pinkPrimary }}
-              />
-            </View>
-          </ScrollView>
-
-          <Pressable
-            onPress={handleSave}
-            className="w-full py-4 rounded-full bg-pink-primary items-center shadow-md mt-2 active:opacity-90"
-          >
-            <Text className="text-white text-base font-bold">Save Settings</Text>
-          </Pressable>
         </View>
       </View>
-    </Modal>
+
+      {config.productType === 'Tampon' ? (
+        <Notice tone="amber" icon="shield-checkmark-outline">
+          Never wear a tampon longer than 8 hours. You'll always get an 8-hour safety alert, even during quiet hours.
+        </Notice>
+      ) : null}
+
+      <ListRow
+        icon="water"
+        label="Remind sooner on heavy days"
+        description="One hour earlier when you log heavy flow"
+        toggle={{ value: config.scaleForHeavyFlow, onChange: (v) => setConfig({ ...config, scaleForHeavyFlow: v }) }}
+      />
+      <ListRow
+        icon="moon-outline"
+        label="Quiet hours (10 PM – 7 AM)"
+        description="Routine reminders wait until morning"
+        toggle={{ value: config.quietHoursEnabled, onChange: (v) => setConfig({ ...config, quietHoursEnabled: v }) }}
+        last
+      />
+    </Sheet>
   );
 }

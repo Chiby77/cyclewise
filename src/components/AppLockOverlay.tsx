@@ -1,98 +1,81 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { View, Text, Pressable, AppState, AppStateStatus } from 'react-native';
+import { View, Text, AppState, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { LinearGradient } from 'expo-linear-gradient';
 import { Mascot } from '@/components/Mascot';
 import { Icon } from '@/components/Icon';
-import { ICONS } from '@/theme/icon-map';
-import { colors } from '@/theme/colors';
-import { useProfile } from '@/hooks/useProfile';
+import { Button } from '@/components/ui';
+import { useHealth } from '@/context/HealthContext';
+import { useColors } from '@/context/ThemeContext';
 import { authenticateWithBiometrics } from '@/services/biometrics';
+import { tw } from '@/theme/tw';
 
+/**
+ * Covers the app with a lock screen when App Lock is on. The navigation tree stays
+ * mounted underneath so unlocking returns the person exactly where they were.
+ */
 export function AppLockOverlay({ children }: { children: React.ReactNode }) {
-  const { profile } = useProfile();
-  const lockEnabled = Boolean(profile?.app_lock_enabled);
+  const { profile, profileExists } = useHealth();
+  const c = useColors();
+  const lockEnabled = profileExists && profile.app_lock_enabled;
   const [isLocked, setIsLocked] = useState(false);
-  const appState = useRef(AppState.currentState);
   const isPrompting = useRef(false);
+  const lockedOnLaunch = useRef(false);
+  const lastState = useRef(AppState.currentState);
 
   const attemptUnlock = useCallback(async () => {
     if (isPrompting.current) return;
     isPrompting.current = true;
-
     try {
-      const success = await authenticateWithBiometrics('Unlock CycleWise');
-      if (success) {
-        setIsLocked(false);
-      }
+      if (await authenticateWithBiometrics('Unlock CycleWise')) setIsLocked(false);
     } finally {
-      isPrompting.current = false;
+      // The OS prompt briefly makes the app "inactive"; wait for that to settle.
+      setTimeout(() => {
+        isPrompting.current = false;
+      }, 600);
     }
   }, []);
 
+  // Lock once on launch (not when the person switches the setting on mid-session).
   useEffect(() => {
-    if (lockEnabled) {
+    if (lockEnabled && !lockedOnLaunch.current) {
+      lockedOnLaunch.current = true;
       setIsLocked(true);
       attemptUnlock();
     }
+    if (!lockEnabled) setIsLocked(false);
   }, [lockEnabled, attemptUnlock]);
 
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', (nextAppState: AppStateStatus) => {
-      if (
-        appState.current.match(/inactive|background/) &&
-        nextAppState === 'active' &&
-        lockEnabled
-      ) {
-        setIsLocked(true);
-        attemptUnlock();
-      }
-      appState.current = nextAppState;
+    const sub = AppState.addEventListener('change', (next: string) => {
+      // Only lock after a real trip to the background — the biometric prompt itself
+      // causes active → inactive → active on iOS, which used to cause a lock loop.
+      if (lockEnabled && !isPrompting.current && next === 'background') setIsLocked(true);
+      if (lockEnabled && lastState.current === 'background' && next === 'active') attemptUnlock();
+      lastState.current = next;
     });
-
-    return () => {
-      subscription.remove();
-    };
+    return () => sub.remove();
   }, [lockEnabled, attemptUnlock]);
 
-  if (isLocked && lockEnabled) {
-    return (
-      <View className="flex-1 bg-white">
-        <LinearGradient
-          colors={[colors.pinkSoft, colors.pinkLight, '#FFFFFF']}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 0, y: 1 }}
-          className="flex-1 items-center justify-center px-6"
-        >
-          <SafeAreaView className="items-center justify-between w-full flex-1 py-8">
-            <View className="items-center mt-12">
-              <View className="w-24 h-24 rounded-full bg-white items-center justify-center shadow-md mb-4 border border-pink-light">
-                <Icon name={ICONS.lock} size={44} color={colors.pinkPrimary} />
+  return (
+    <View style={{ flex: 1 }}>
+      {children}
+      {isLocked && lockEnabled ? (
+        <View style={StyleSheet.absoluteFill} className={tw.canvas}>
+          <SafeAreaView className="flex-1 items-center justify-between px-6 py-10">
+            <View className="items-center mt-16">
+              <View className={`w-24 h-24 rounded-full items-center justify-center mb-5 ${tw.roseSoftBg}`}>
+                <Icon name="lock-closed" size={40} color={c.rose} />
               </View>
-              <Text className="text-2xl font-extrabold text-text mt-2">CycleWise Locked</Text>
-              <Text className="text-sm font-semibold text-muted text-center mt-1 px-8">
-                Your cycle and health records are protected with biometric security.
+              <Text className={`text-2xl font-extrabold ${tw.ink}`}>CycleWise is locked</Text>
+              <Text className={`text-sm text-center mt-2 leading-5 ${tw.muted}`}>
+                Your cycle and health data are protected. Unlock to continue.
               </Text>
             </View>
-
-            <View className="items-center my-6">
-              <Mascot />
-            </View>
-
-            <View className="w-full mb-8">
-              <Pressable
-                onPress={attemptUnlock}
-                className="w-full py-4 rounded-full bg-pink-primary items-center justify-center flex-row gap-2 shadow-md active:opacity-90"
-              >
-                <Icon name={ICONS.key} size={20} color="white" />
-                <Text className="text-white text-base font-bold">Unlock with Biometrics</Text>
-              </Pressable>
-            </View>
+            <Mascot />
+            <Button title="Unlock" icon="finger-print" onPress={attemptUnlock} className="w-full" />
           </SafeAreaView>
-        </LinearGradient>
-      </View>
-    );
-  }
-
-  return <>{children}</>;
+        </View>
+      ) : null}
+    </View>
+  );
 }

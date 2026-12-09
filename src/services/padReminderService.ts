@@ -110,7 +110,9 @@ export async function scheduleNextChangeReminder(
 
     await cancelPadReminders();
 
-    const lastTime = config.lastChangedTimestamp || Date.now();
+    // Nothing to remind about until the person logs a change.
+    if (!config.lastChangedTimestamp) return;
+    const lastTime = config.lastChangedTimestamp;
     let effectiveIntervalHours = config.intervalHours;
 
     if (config.scaleForHeavyFlow && isHeavyFlow && effectiveIntervalHours > 1) {
@@ -121,41 +123,46 @@ export async function scheduleNextChangeReminder(
     const now = new Date();
 
     if (nextFireDate > now) {
-
-      const inQuietHours =
+      // During quiet hours, move the routine reminder to the end of the quiet period instead of dropping it.
+      let fireAt = nextFireDate;
+      if (
         config.quietHoursEnabled &&
-        isDuringQuietHours(nextFireDate, config.quietStartHour, config.quietEndHour);
-
-      if (!inQuietHours) {
-        await Notifications.scheduleNotificationAsync({
-          identifier: NOTIFICATION_ID_ROUTINE,
-          content: {
-            title: `Time to Change Your ${config.productType} 🌸`,
-            body: `It's been ${effectiveIntervalHours} hours since your last change — time to switch for fresh protection.`,
-            sound: true,
-            interruptionLevel: 'active',
-            data: { type: 'pad_reminder', product: config.productType },
-          },
-          trigger: {
-            type: Notifications.SchedulableTriggerInputTypes.DATE,
-            date: nextFireDate,
-          },
-        });
+        isDuringQuietHours(nextFireDate, config.quietStartHour, config.quietEndHour)
+      ) {
+        fireAt = new Date(nextFireDate);
+        if (fireAt.getHours() >= config.quietStartHour && config.quietStartHour > config.quietEndHour) {
+          fireAt.setDate(fireAt.getDate() + 1);
+        }
+        fireAt.setHours(config.quietEndHour, 0, 0, 0);
       }
-    } else if (config.lastChangedTimestamp) {
 
       await Notifications.scheduleNotificationAsync({
         identifier: NOTIFICATION_ID_ROUTINE,
         content: {
-          title: `Time to Change Your ${config.productType} 🌸`,
-          body: `Your ${config.productType} has been worn longer than your configured ${effectiveIntervalHours}h interval.`,
+          title: `Time to change your ${config.productType.toLowerCase()} 🌸`,
+          body: `It's been about ${effectiveIntervalHours} hours since your last change.`,
+          sound: true,
+          interruptionLevel: 'active',
+          data: { type: 'pad_reminder', product: config.productType },
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: fireAt,
+        },
+      });
+    } else if (config.lastChangedTimestamp) {
+      await Notifications.scheduleNotificationAsync({
+        identifier: NOTIFICATION_ID_ROUTINE,
+        content: {
+          title: `Time to change your ${config.productType.toLowerCase()} 🌸`,
+          body: `It has been longer than your ${effectiveIntervalHours}h interval.`,
           sound: true,
           interruptionLevel: 'active',
           data: { type: 'pad_reminder', product: config.productType },
         },
         trigger: {
           type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
-          seconds: 5, // Deliver shortly
+          seconds: 5,
         },
       });
     }

@@ -3,7 +3,7 @@
     "name": "CycleWise",
     "slug": "cyclewise-mobile",
     "scheme": "cyclewise",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "icon": "./assets/icon.png",

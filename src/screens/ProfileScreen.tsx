@@ -1,272 +1,323 @@
-import React, { useState } from 'react';
-import { View, Text, Pressable, ScrollView, Share, Linking, Alert } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { View, Text, Pressable, Share, Linking, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
-import { LinearGradient } from 'expo-linear-gradient';
-import Svg, { Path } from 'react-native-svg';
-import { Mascot } from '@/components/Mascot';
+import { Screen, Card, SectionTitle, ListRow, Segmented, Stepper, Sheet, Button, Badge } from '@/components/ui';
 import { Icon, type IconName } from '@/components/Icon';
-import { ICONS } from '@/theme/icon-map';
-import type { AppNavigationProp } from '@/navigation/types';
-import { colors } from '@/theme/colors';
-import { useAuth } from '@/context/AuthContext';
-import { useProfile } from '@/hooks/useProfile';
-import { useTheme } from '@/context/ThemeContext';
-import { setupNotifications } from '@/services/notifications';
 import { PadReminderModal } from '@/components/PadReminderModal';
+import { DatePickerSheet } from '@/components/DatePickerSheet';
+import type { AppNavigationProp } from '@/navigation/types';
+import { useAuth } from '@/context/AuthContext';
+import { useHealth } from '@/context/HealthContext';
+import { useTheme, useColors } from '@/context/ThemeContext';
+import { tw } from '@/theme/tw';
+import { GOALS, Goal } from '@/db/sqlite';
+import { addDaysKey, formatMedium } from '@/lib/dates';
+import { lmpFromDueDate, getPregnancyStatus } from '@/lib/cycleEngine';
+import { syncService, SyncState } from '@/services/syncService';
+import { formatMetric } from '@/lib/units';
+import { APP_VERSION } from '@/constants/app';
 
-const GOALS: { id: string; icon: IconName; label: string }[] = [
-  { id: 'Track My Cycle', icon: ICONS.goalCycle, label: 'Track My\nCycle' },
-  { id: 'Track My Pregnancy', icon: ICONS.goalPregnancy, label: 'Track My\nPregnancy' },
-  { id: 'Try to conceive', icon: ICONS.goalConceive, label: 'Try to\nconceive' },
-];
+const GOAL_META: Record<Goal, { icon: IconName; label: string }> = {
+  'Track My Cycle': { icon: 'water-outline', label: 'Track my cycle' },
+  'Try to conceive': { icon: 'heart-outline', label: 'Get pregnant' },
+  'Track My Pregnancy': { icon: 'body-outline', label: 'Pregnancy' },
+};
+
+function useSyncState() {
+  const [state, setState] = useState<SyncState>(syncService.getState());
+  useEffect(() => syncService.subscribeState(setState), []);
+  return state;
+}
+
+function timeAgo(iso: string | null): string {
+  if (!iso) return 'never';
+  const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  const h = Math.round(mins / 60);
+  if (h < 24) return `${h} h ago`;
+  return `${Math.round(h / 24)} d ago`;
+}
 
 export function ProfileScreen() {
   const navigation = useNavigation<AppNavigationProp>();
-  const { userName, userEmail, signOut } = useAuth();
-  const { profile, updateProfile } = useProfile();
-  const { isDark, themeColors } = useTheme();
-  const [padModalVisible, setPadModalVisible] = useState(false);
+  const c = useColors();
+  const { userName, userEmail, signOut, isOfflineMode } = useAuth();
+  const { profile, updateProfile, model, today, status } = useHealth();
+  const { themePreference, setThemePreference } = useTheme();
+  const sync = useSyncState();
 
-  const displayName = profile?.full_name || userName || 'CycleWise User';
-  const displayEmail = userEmail || 'user@cyclewise.app';
-  const activeGoal = profile?.goal || 'Track My Cycle';
+  const [cycleSheet, setCycleSheet] = useState(false);
+  const [padSheet, setPadSheet] = useState(false);
+  const [lmpSheet, setLmpSheet] = useState(false);
+  const [dueSheet, setDueSheet] = useState(false);
+  const [draft, setDraft] = useState({ period: profile.period_length, cycle: profile.cycle_length, luteal: profile.luteal_phase });
 
-  const statsRows: { icon: IconName; label: string; value: string }[] = [
-    { icon: ICONS.flowMedium, label: 'Period Length', value: `${profile?.period_length || 5} days` },
-    { icon: ICONS.cycle, label: 'Cycle Length', value: `${profile?.cycle_length || 28} days` },
-    { icon: ICONS.flash, label: 'Luteal Phase Length', value: `${profile?.luteal_phase || 14} days` },
-    { icon: ICONS.scaleStat, label: 'Measurement System', value: `${profile?.measurement_system || 'SI'} (kg, ml, C)` },
-  ];
+  const name = profile.full_name || userName || 'You';
+  const initial = name.trim().charAt(0).toUpperCase() || 'C';
+  const goal = (GOALS as readonly string[]).includes(profile.goal) ? (profile.goal as Goal) : 'Track My Cycle';
+  const pregnancy = profile.pregnancy_lmp ? getPregnancyStatus(profile.pregnancy_lmp, today) : null;
 
-  const utilities: { icon: IconName; label: string; action: () => void }[] = [
-    { icon: ICONS.sparkles, label: 'AI Health\nAssistant', action: () => navigation.navigate('AIHealthAssistant') },
-    { icon: ICONS.language, label: 'Language', action: () => navigation.navigate('Language') },
-    { icon: ICONS.lock, label: 'Lock App', action: () => navigation.navigate('LockApp') },
-    { icon: ICONS.grid, label: 'Widgets', action: () => navigation.navigate('Widgets') },
-    { icon: ICONS.doctor, label: "Export report\nfor the doctor", action: () => navigation.navigate('ExportReport') },
-  ];
-
-  const handleHelpAction = async (label: string) => {
-    switch (label) {
-      case 'Report problem':
-        Linking.openURL('mailto:support@bluewavetech.com?subject=CycleWise%20App%20Feedback').catch(() => {
-          Alert.alert('Report a Problem', 'Send feedback or bug reports to support@bluewavetech.com');
-        });
-        break;
-      case 'App Permission':
-        Linking.openSettings().catch(() => {
-          Alert.alert('App Permissions', 'Manage notification and camera permissions in your device settings.');
-        });
-        break;
-      case 'Rate us 5 stars':
-        Alert.alert('Rate CycleWise', 'Thank you for loving CycleWise! Rating links will be available on the App Store / Play Store upon launch.');
-        break;
-      case 'More apps':
-        Alert.alert('BlueWave Technologies', 'Explore more of our health and wellness apps at www.bluewavetech.com');
-        break;
-      case 'Share this app':
-        Share.share({
-          message: 'Track your period, pregnancy, and cycle health with CycleWise! Download now.',
-        }).catch(console.warn);
-        break;
-    }
+  const openCycleSheet = () => {
+    setDraft({ period: profile.period_length, cycle: profile.cycle_length, luteal: profile.luteal_phase });
+    setCycleSheet(true);
   };
 
-  const handleGrantPermissions = async () => {
-    try {
-      await setupNotifications();
-      Alert.alert('Permissions Granted', 'Notifications and daily hydration reminders are active!');
-    } catch (e) {
-      Alert.alert('Permissions', 'Enable notifications in your device Settings to receive reminders.');
-    }
-  };
+  const syncLabel = isOfflineMode
+    ? 'Stored on this phone only'
+    : sync.status === 'syncing'
+    ? 'Syncing…'
+    : sync.status === 'error'
+    ? 'Sync problem — will retry'
+    : sync.status === 'offline'
+    ? 'Offline — changes saved on phone'
+    : sync.status === 'disabled'
+    ? 'Stored on this phone only'
+    : `Backed up ${timeAgo(sync.lastSyncedAt)}`;
+
+  const confirmSignOut = () =>
+    Alert.alert(
+      'Sign out?',
+      isOfflineMode
+        ? 'Your data stays on this phone. Continue offline again to get back to it.'
+        : 'Your data is backed up and will be here when you sign back in.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Sign out', style: 'destructive', onPress: () => signOut() },
+      ]
+    );
+
+  const version = APP_VERSION;
 
   return (
-    <View className="flex-1 bg-bg dark:bg-dark-bg">
-      <ScrollView contentContainerClassName="pb-24" showsVerticalScrollIndicator={false}>
-
-        <View className="overflow-hidden pb-10">
-          <LinearGradient colors={themeColors.gradientHeader} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}>
-            <SafeAreaView edges={['top']}>
-              <View className="items-center pt-4 pb-4 px-4 relative">
-                <Pressable
-                  onPress={() => navigation.navigate('Account')}
-                  className="w-16 h-16 rounded-full bg-gray-200 dark:bg-dark-card items-center justify-center mb-2 border-2 border-white dark:border-dark-border shadow-md active:opacity-80"
-                >
-                  <Icon name={ICONS.avatar} size={40} color={colors.pinkPrimary} />
-                </Pressable>
-                <Text className="text-lg font-extrabold text-white">{displayName}</Text>
-                <Text className="text-xs text-white/80 font-semibold">{displayEmail}</Text>
-
-                <View className="flex-row gap-2 mt-3">
-                  <Pressable
-                    onPress={() => navigation.navigate('Account')}
-                    className="px-4 py-2 rounded-full bg-white/20 border border-white/60 flex-row items-center gap-1.5 active:opacity-80"
-                  >
-                    <Icon name="settings-outline" size={14} color="white" />
-                    <Text className="text-white text-xs font-bold">Manage Account</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => navigation.navigate('AIHealthAssistant')}
-                    className="px-4 py-2 rounded-full bg-white/20 border border-white/60 flex-row items-center gap-1.5 active:opacity-80"
-                  >
-                    <Icon name={ICONS.sparkles} size={14} color="white" />
-                    <Text className="text-white text-xs font-bold">Ask AI</Text>
-                  </Pressable>
-                </View>
-              </View>
-            </SafeAreaView>
-          </LinearGradient>
-          <Svg
-            style={{ position: 'absolute', bottom: 0, left: 0, width: '100%', height: 40 }}
-            viewBox="0 0 390 40"
-            preserveAspectRatio="none"
-          >
-            <Path d="M0,10 Q98,40 195,20 Q292,0 390,20 L390,40 L0,40 Z" fill={themeColors.bg} />
-          </Svg>
-        </View>
-
-        <View className="bg-card dark:bg-dark-card rounded-2xl mx-4 p-4 shadow-sm mb-3 border border-gray-100 dark:border-dark-border relative overflow-hidden">
-          <View className="flex-row items-center justify-between mb-3">
-            <Text className="font-extrabold text-text dark:text-dark-text text-base">My Goal</Text>
-            <Mascot className="scale-75 -mr-2" />
-          </View>
-          <View className="flex-row gap-2 mb-4">
-            {GOALS.map((g) => (
-              <Pressable
-                key={g.id}
-                onPress={() => updateProfile({ goal: g.id })}
-                className={`flex-1 py-4 px-2 rounded-2xl items-center gap-2 border-2 ${
-                  activeGoal === g.id
-                    ? 'bg-pink-primary border-pink-primary'
-                    : 'bg-gray-50 dark:bg-dark-card-hover border-transparent'
-                }`}
-              >
-                <Icon name={g.icon} size={24} color={activeGoal === g.id ? 'white' : colors.pinkPrimary} />
-                <Text
-                  className={`text-[11px] font-bold text-center leading-tight ${
-                    activeGoal === g.id ? 'text-white' : 'text-text dark:text-dark-text'
-                  }`}
-                >
-                  {g.label}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-
-          {statsRows.map((s, i) => (
-            <View
-              key={s.label}
-              className={`flex-row justify-between items-center py-3 ${
-                i !== statsRows.length - 1 ? 'border-b border-gray-100 dark:border-dark-border' : ''
-              }`}
-            >
-              <View className="flex-row items-center gap-3">
-                <Icon name={s.icon} size={18} color={colors.pinkPrimary} />
-                <Text className="text-sm font-semibold text-text dark:text-dark-text">{s.label}</Text>
-              </View>
-              <View className="flex-row items-center gap-1">
-                <Text className="text-sm font-bold text-pink-primary">{s.value}</Text>
-                <Icon name={ICONS.chevronForward} size={14} color="#9CA3AF" />
-              </View>
-            </View>
-          ))}
-        </View>
-
-        <View className="bg-card dark:bg-dark-card rounded-2xl mx-4 p-4 shadow-sm mb-3 border border-gray-100 dark:border-dark-border">
-          <Text className="font-extrabold text-text dark:text-dark-text mb-3 text-base">Utilities</Text>
-          <View className="flex-row flex-wrap gap-4">
-            {utilities.map((item) => (
-              <Pressable key={item.label} onPress={item.action} className="items-center gap-2 w-[28%] active:opacity-80">
-                <View className="w-14 h-14 rounded-full bg-pink-light dark:bg-dark-card-hover items-center justify-center">
-                  <Icon name={item.icon} size={24} color={colors.pinkDark} />
-                </View>
-                <Text className="text-[11px] font-semibold text-text dark:text-dark-text text-center leading-tight">{item.label}</Text>
-              </Pressable>
-            ))}
-          </View>
-        </View>
-
-        <View className="bg-card dark:bg-dark-card rounded-2xl mx-4 p-4 shadow-sm mb-3 border border-gray-100 dark:border-dark-border relative overflow-hidden">
-          <View className="flex-row items-center justify-between mb-2">
-            <Text className="font-extrabold text-text dark:text-dark-text text-base">Reminders</Text>
-            <Mascot className="scale-75 -mr-2" />
-          </View>
-
-          <Pressable
-            onPress={() => setPadModalVisible(true)}
-            className="flex-row justify-between items-center py-3 border-b border-gray-100 dark:border-dark-border active:opacity-70"
-          >
-            <View className="flex-row items-center gap-3">
-              <Icon name={ICONS.notifications} size={18} color={colors.pinkPrimary} />
-              <View>
-                <Text className="text-sm font-bold text-text dark:text-dark-text">Pad / Tampon / Cup Reminders</Text>
-                <Text className="text-xs text-muted dark:text-dark-muted font-semibold">
-                  Custom intervals & 8h TSS safety limits
-                </Text>
-              </View>
-            </View>
-            <Icon name={ICONS.chevronForward} size={14} color="#9CA3AF" />
-          </Pressable>
-
-          <Pressable
-            onPress={handleGrantPermissions}
-            className="flex-row justify-between items-center py-3 active:opacity-70"
-          >
-            <View className="flex-row items-center gap-3 flex-1 pr-2">
-              <Icon name={ICONS.bell} size={18} color={colors.pinkPrimary} />
-              <View className="flex-1">
-                <Text className="text-sm font-bold text-text dark:text-dark-text">Notification Permissions</Text>
-                <Text className="text-xs text-muted dark:text-dark-muted font-semibold">
-                  Enable device alerts for water & cycle milestones
-                </Text>
-              </View>
-            </View>
-            <Icon name={ICONS.chevronForward} size={14} color="#9CA3AF" />
-          </Pressable>
-        </View>
-
-        <PadReminderModal
-          visible={padModalVisible}
-          onClose={() => setPadModalVisible(false)}
-          isPeriodActive={true}
-        />
-
-        <View className="bg-card dark:bg-dark-card rounded-2xl mx-4 p-4 shadow-sm mb-3 border border-gray-100 dark:border-dark-border">
-          <Text className="font-extrabold text-text dark:text-dark-text mb-2 text-base">Help & Support</Text>
-          {[
-            { icon: ICONS.reportProblem, label: 'Report problem' },
-            { icon: ICONS.permission, label: 'App Permission' },
-            { icon: ICONS.star, label: 'Rate us 5 stars' },
-            { icon: ICONS.moreApps, label: 'More apps' },
-            { icon: ICONS.shareApp, label: 'Share this app' },
-          ].map((item, i, arr) => (
-            <Pressable
-              key={item.label}
-              onPress={() => handleHelpAction(item.label)}
-              className={`flex-row justify-between items-center py-3 active:opacity-70 ${
-                i !== arr.length - 1 ? 'border-b border-gray-100 dark:border-dark-border' : ''
-              }`}
-            >
-              <View className="flex-row items-center gap-3">
-                <Icon name={item.icon} size={18} color={colors.pinkPrimary} />
-                <Text className="text-sm font-semibold text-text dark:text-dark-text">{item.label}</Text>
-              </View>
-              <Icon name={ICONS.chevronForward} size={14} color="#9CA3AF" />
-            </Pressable>
-          ))}
-        </View>
-
+    <Screen tabBarPadding>
+      <SafeAreaView edges={['top']}>
         <Pressable
-          onPress={signOut}
-          className="bg-card dark:bg-dark-card rounded-2xl mx-4 p-4 shadow-sm mb-3 border border-gray-100 dark:border-dark-border flex-row items-center justify-center gap-2 active:opacity-80"
+          onPress={() => navigation.navigate('Account')}
+          accessibilityRole="button"
+          accessibilityLabel="Open account settings"
+          className="flex-row items-center pt-3 pb-4 active:opacity-70"
         >
-          <Icon name={ICONS.logout} size={18} color="#EF4444" />
-          <Text className="text-sm font-bold text-red-500">Log Out</Text>
+          <View className={`w-16 h-16 rounded-full items-center justify-center mr-4 ${tw.roseBg}`}>
+            <Text className="text-2xl font-black text-white">{initial}</Text>
+          </View>
+          <View className="flex-1">
+            <Text className={`text-xl font-extrabold ${tw.ink}`} numberOfLines={1}>
+              {name}
+            </Text>
+            <Text className={`text-sm ${tw.muted}`} numberOfLines={1}>
+              {userEmail || 'Offline mode'}
+            </Text>
+            <View className="flex-row items-center mt-1">
+              <Icon
+                name={isOfflineMode || sync.status === 'disabled' ? 'phone-portrait-outline' : sync.status === 'error' ? 'cloud-offline-outline' : 'cloud-done-outline'}
+                size={13}
+                color={sync.status === 'error' ? c.amber : c.teal}
+                style={{ marginRight: 4 }}
+              />
+              <Text className={`text-xs font-semibold ${tw.muted}`}>{syncLabel}</Text>
+            </View>
+          </View>
+          <Icon name="chevron-forward" size={18} color={c.muted} />
         </Pressable>
-      </ScrollView>
-    </View>
+      </SafeAreaView>
+
+      <SectionTitle title="My goal" />
+      <View className="flex-row gap-2 mb-3">
+        {GOALS.map((g) => {
+          const active = goal === g;
+          return (
+            <Pressable
+              key={g}
+              onPress={() => updateProfile({ goal: g })}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: active }}
+              className={`flex-1 py-4 px-2 rounded-3xl items-center border-2 ${
+                active ? 'border-rose dark:border-rose-night bg-rose-soft dark:bg-rose-night-soft' : `${tw.surface} ${tw.border}`
+              }`}
+            >
+              <Icon name={GOAL_META[g].icon} size={24} color={active ? c.rose : c.muted} />
+              <Text className={`text-xs font-bold mt-2 text-center ${active ? tw.rose : tw.ink}`}>{GOAL_META[g].label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {goal === 'Track My Pregnancy' ? (
+        <Card className="py-1">
+          <ListRow
+            icon="calendar-outline"
+            label="First day of last period"
+            value={profile.pregnancy_lmp ? formatMedium(profile.pregnancy_lmp) : model.currentCycleStart ? `${formatMedium(model.currentCycleStart)} (logged)` : 'Not set'}
+            onPress={() => setLmpSheet(true)}
+          />
+          <ListRow
+            icon="gift-outline"
+            label="Due date"
+            value={pregnancy ? formatMedium(pregnancy.dueDate) : 'Not set'}
+            onPress={() => setDueSheet(true)}
+            last
+          />
+        </Card>
+      ) : null}
+
+      <SectionTitle title="Cycle" />
+      <Card className="py-1">
+        <ListRow
+          icon="water-outline"
+          label="Period & cycle length"
+          description={
+            model.learnedFromHistory
+              ? `Learned from your logs: ${model.avgPeriodLength}-day period, ${model.avgCycleLength}-day cycle`
+              : 'Used until you’ve logged a couple of cycles'
+          }
+          value={`${profile.period_length} / ${profile.cycle_length}d`}
+          onPress={openCycleSheet}
+        />
+        <ListRow icon="calendar-outline" label="Edit period dates" onPress={() => navigation.navigate('LogPeriod')} />
+        <ListRow icon="analytics-outline" label="Cycle details" onPress={() => navigation.navigate('CycleInfo')} last />
+      </Card>
+
+      <SectionTitle title="Reminders" />
+      <Card className="py-1">
+        <ListRow icon="notifications-outline" label="Reminders" description="Period, fertile window, pill, water, daily log" onPress={() => navigation.navigate('Reminders')} />
+        <ListRow
+          icon="time-outline"
+          label="Pad / tampon / cup"
+          description={status.isOnPeriod ? 'Active during your period' : 'Change reminders during your period'}
+          onPress={() => setPadSheet(true)}
+          last
+        />
+      </Card>
+
+      <SectionTitle title="Preferences" />
+      <Card>
+        <Text className={`text-[15px] font-semibold mb-2 ${tw.ink}`}>Units</Text>
+        <Segmented
+          options={['SI', 'Imperial'] as const}
+          labels={{ SI: 'Metric (kg, °C, ml)', Imperial: 'US (lb, °F, oz)' }}
+          value={profile.measurement_system}
+          onChange={(v) => updateProfile({ measurement_system: v })}
+        />
+        <Text className={`text-[15px] font-semibold mt-4 mb-2 ${tw.ink}`}>Appearance</Text>
+        <Segmented
+          options={['system', 'light', 'dark'] as const}
+          labels={{ system: 'Auto', light: 'Light', dark: 'Dark' }}
+          value={themePreference}
+          onChange={setThemePreference}
+        />
+        <Stepper
+          label="Daily water goal"
+          value={profile.water_goal_ml}
+          unit=""
+          min={500}
+          max={5000}
+          step={250}
+          formatValue={(v) => formatMetric(profile.measurement_system, 'water', v)}
+          onChange={(v) => updateProfile({ water_goal_ml: v })}
+        />
+      </Card>
+
+      <SectionTitle title="Privacy & data" />
+      <Card className="py-1">
+        <ListRow
+          icon="lock-closed-outline"
+          label="App lock"
+          value={profile.app_lock_enabled ? 'On' : 'Off'}
+          onPress={() => navigation.navigate('LockApp')}
+        />
+        <ListRow icon="document-text-outline" label="Report for my doctor" onPress={() => navigation.navigate('ExportReport')} />
+        <ListRow icon="person-circle-outline" label="Account & data" onPress={() => navigation.navigate('Account')} last />
+      </Card>
+
+      <SectionTitle title="Support" />
+      <Card className="py-1">
+        <ListRow
+          icon="mail-outline"
+          label="Contact support"
+          onPress={() =>
+            Linking.openURL(`mailto:support@bluewavetech.com?subject=${encodeURIComponent(`CycleWise ${version} feedback`)}`).catch(() =>
+              Alert.alert('Contact support', 'Email us at support@bluewavetech.com')
+            )
+          }
+        />
+        <ListRow
+          icon="share-social-outline"
+          label="Share CycleWise"
+          onPress={() => Share.share({ message: 'I track my cycle with CycleWise — private, simple and smart. Try it!' }).catch(() => {})}
+        />
+        <ListRow icon="settings-outline" label="Notification settings" onPress={() => Linking.openSettings().catch(() => {})} />
+        <ListRow icon="document-outline" label="Terms of use" onPress={() => navigation.navigate('Terms')} />
+        <ListRow icon="shield-checkmark-outline" label="Privacy policy" onPress={() => navigation.navigate('PrivacyPolicy')} last />
+      </Card>
+
+      <Button title="Sign out" icon="log-out-outline" variant="danger" onPress={confirmSignOut} className="mt-2" />
+      <View className="items-center mt-4">
+        <Badge label={`CycleWise ${version}`} tone="muted" />
+      </View>
+
+      {/* Sheets */}
+      <Sheet
+        visible={cycleSheet}
+        onClose={() => setCycleSheet(false)}
+        title="Cycle settings"
+        footer={
+          <Button
+            title="Save"
+            onPress={() => {
+              updateProfile({ period_length: draft.period, cycle_length: draft.cycle, luteal_phase: draft.luteal });
+              setCycleSheet(false);
+            }}
+          />
+        }
+      >
+        <Text className={`text-sm mb-2 ${tw.muted}`}>
+          These are starting points. Once you've logged two or more periods, CycleWise uses your real averages instead.
+        </Text>
+        <Stepper label="Period length" value={draft.period} unit="days" min={1} max={15} onChange={(v) => setDraft((d) => ({ ...d, period: v }))} />
+        <Stepper
+          label="Cycle length"
+          description="First day of one period to the first day of the next"
+          value={draft.cycle}
+          unit="days"
+          min={18}
+          max={60}
+          onChange={(v) => setDraft((d) => ({ ...d, cycle: v }))}
+        />
+        <Stepper
+          label="Luteal phase"
+          description="Ovulation to next period. Most people: 12–14 days"
+          value={draft.luteal}
+          unit="days"
+          min={8}
+          max={18}
+          onChange={(v) => setDraft((d) => ({ ...d, luteal: v }))}
+        />
+      </Sheet>
+
+      <PadReminderModal visible={padSheet} onClose={() => setPadSheet(false)} isPeriodActive={status.isOnPeriod} />
+
+      <DatePickerSheet
+        visible={lmpSheet}
+        onClose={() => setLmpSheet(false)}
+        title="Last period started"
+        description="The first day of your last period before pregnancy."
+        value={profile.pregnancy_lmp ?? model.currentCycleStart}
+        maxDate={today}
+        minDate={addDaysKey(today, -300)}
+        onChange={(d) => updateProfile({ pregnancy_lmp: d })}
+      />
+      <DatePickerSheet
+        visible={dueSheet}
+        onClose={() => setDueSheet(false)}
+        title="Due date"
+        description="From your scan or midwife. We'll work out your weeks from it."
+        value={pregnancy?.dueDate ?? null}
+        minDate={today}
+        maxDate={addDaysKey(today, 300)}
+        onChange={(d) => updateProfile({ pregnancy_lmp: lmpFromDueDate(d) })}
+      />
+    </Screen>
   );
 }
-

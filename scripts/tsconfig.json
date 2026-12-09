@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "es2020",
+    "module": "commonjs",
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "types": [],
+    "lib": ["es2021", "dom"],
+    "outDir": "../.test-build",
+    "rootDir": ".."
+  },
+  "files": ["test-engine.ts", "node-shims.d.ts"]
+}

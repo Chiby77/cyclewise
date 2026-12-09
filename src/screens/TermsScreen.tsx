@@ -1,62 +1,43 @@
 import React from 'react';
-import { View, Text, ScrollView, Pressable } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
-import { Icon } from '@/components/Icon';
-import { colors } from '@/theme/colors';
+import { LegalDocument, LegalSection } from '@/components/LegalDocument';
+
+const SECTIONS: LegalSection[] = [
+  {
+    heading: '1. Using CycleWise',
+    body: [
+      'By installing or using CycleWise (“the App”), provided by Bluewave Technologies, you agree to these terms. If you do not agree, please do not use the App.',
+    ],
+  },
+  {
+    heading: '2. Not medical advice',
+    body: [
+      'CycleWise helps you record and understand your menstrual cycle. Predictions of periods, fertile days and ovulation are statistical estimates based on what you log.',
+      'The App is not a medical device, is not a contraceptive and must not be used to prevent pregnancy. The AI assistant provides general information only. Always seek the advice of a qualified health professional about any medical question, and contact emergency services in an emergency.',
+    ],
+  },
+  {
+    heading: '3. Your account',
+    body: [
+      'You are responsible for keeping your login details and your phone secure. You can use the App without an account (offline mode), in which case your data exists only on your device.',
+      'You must be old enough to consent to the processing of your health data where you live, or have permission from a parent or guardian.',
+    ],
+  },
+  {
+    heading: '4. Your content',
+    body: [
+      'You own the information you log. You give us permission to store and process it only to provide the App’s features to you, as described in the Privacy Policy.',
+    ],
+  },
+  {
+    heading: '5. Availability and changes',
+    body: [
+      'We work to keep CycleWise available and accurate but provide it “as is”, without warranties. To the extent permitted by law, we are not liable for decisions made based on the App’s estimates.',
+      'We may update these terms. If changes are significant we will let you know in the App. You can stop using the App and delete your data at any time from Account & data.',
+    ],
+  },
+  { heading: '6. Contact', body: ['Questions? Email support@bluewavetech.com.'] },
+];
 
 export function TermsScreen() {
-  const navigation = useNavigation();
-
-  return (
-    <SafeAreaView className="flex-1 bg-bg dark:bg-dark-bg">
-
-      <View className="flex-row items-center justify-between px-4 py-3 bg-card dark:bg-dark-card border-b border-gray-200 dark:border-dark-border">
-        <Pressable
-          onPress={() => navigation.goBack()}
-          className="p-2 rounded-full active:opacity-70"
-          hitSlop={10}
-        >
-          <Icon name="arrow-back" size={24} color={colors.pinkPrimary} />
-        </Pressable>
-        <Text className="text-lg font-bold text-text dark:text-dark-text">Terms & Conditions</Text>
-        <View className="w-8" />
-      </View>
-
-      <ScrollView className="flex-1 p-5" showsVerticalScrollIndicator={false}>
-        <View className="bg-card dark:bg-dark-card rounded-2xl p-5 border border-gray-100 dark:border-dark-border gap-4 mb-8">
-          <Text className="text-xs text-muted dark:text-dark-muted font-semibold">Last Updated: August 2026</Text>
-
-          <Text className="text-sm font-bold text-text dark:text-dark-text">1. Acceptance of Terms</Text>
-          <Text className="text-xs text-text dark:text-dark-text leading-5">
-            By downloading, installing, or using CycleWise ("App"), you agree to be bound by these Terms and Conditions. If you do not agree to these terms, please do not use the application.
-          </Text>
-
-          <Text className="text-sm font-bold text-text dark:text-dark-text">2. Health Data Disclaimer</Text>
-          <Text className="text-xs text-text dark:text-dark-text leading-5">
-            CycleWise provides cycle tracking, symptom logging, and predictions for informational and educational purposes only. The App is NOT a medical device, contraceptive method, or diagnostic tool. Always consult a qualified medical professional for health or medical advice.
-          </Text>
-
-          <Text className="text-sm font-bold text-text dark:text-dark-text">3. User Responsibilities</Text>
-          <Text className="text-xs text-text dark:text-dark-text leading-5">
-            You are responsible for maintaining the confidentiality of your account credentials and for all activities performed under your account. You agree to enter accurate personal and health data for the best app experience.
-          </Text>
-
-          <Text className="text-sm font-bold text-text dark:text-dark-text">4. Privacy & Security</Text>
-          <Text className="text-xs text-text dark:text-dark-text leading-5">
-            Your privacy is paramount. Personal health data logged in CycleWise is encrypted locally on your device and synchronized securely with our cloud services. Please review our Privacy Policy for details on data handling.
-          </Text>
-
-          <Text className="text-sm font-bold text-text dark:text-dark-text">5. Termination & Modifications</Text>
-          <Text className="text-xs text-text dark:text-dark-text leading-5">
-            We reserve the right to update these terms or modify features of the App at any time. Continued use of CycleWise after updates constitutes acceptance of modified terms.
-          </Text>
-
-          <Text className="text-xs text-muted dark:text-dark-muted mt-2">
-            For questions regarding these terms, contact us at support@bluewavetechnologies.co.zw.
-          </Text>
-        </View>
-      </ScrollView>
-    </SafeAreaView>
-  );
+  return <LegalDocument title="Terms of use" updated="December 2026" sections={SECTIONS} />;
 }

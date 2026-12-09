@@ -1,6 +1,6 @@
 {
   "name": "cyclewise-mobile",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "main": "node_modules/expo/AppEntry.js",
   "scripts": {
@@ -10,7 +10,9 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
-    "doctor": "npx expo-doctor"
+    "doctor": "npx expo-doctor",
+    "typecheck": "tsc --noEmit",
+    "test:engine": "tsc -p scripts/tsconfig.json && node .test-build/scripts/test-engine.js"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",

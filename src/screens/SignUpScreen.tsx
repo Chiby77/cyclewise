@@ -1,174 +1,169 @@
-import React, { useState } from 'react';
-import { View, Text, Pressable, TextInput, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import React, { useEffect, useState } from 'react';
+import { View, Text, Pressable } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
-import { LinearGradient } from 'expo-linear-gradient';
-import { Mascot } from '@/components/Mascot';
+import { AuthLayout, Field, Divider } from '@/components/AuthLayout';
+import { Button, Notice } from '@/components/ui';
 import { Icon } from '@/components/Icon';
-import { ICONS } from '@/theme/icon-map';
-import { colors } from '@/theme/colors';
 import { useAuth } from '@/context/AuthContext';
+import { useColors } from '@/context/ThemeContext';
+import { tw } from '@/theme/tw';
 import type { AppNavigationProp } from '@/navigation/types';
+
+function passwordStrength(pw: string): { label: string; score: number } {
+  let score = 0;
+  if (pw.length >= 8) score++;
+  if (pw.length >= 12) score++;
+  if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) score++;
+  if (/\d/.test(pw)) score++;
+  if (/[^A-Za-z0-9]/.test(pw)) score++;
+  const label = score <= 1 ? 'Weak' : score <= 3 ? 'Good' : 'Strong';
+  return { label, score };
+}
 
 export function SignUpScreen() {
   const navigation = useNavigation<AppNavigationProp>();
-  const { signUp, signInWithGoogle, error, clearError } = useAuth();
+  const c = useColors();
+  const { signUp, signInWithGoogle, error, notice, clearError, clearNotice, isCloudAvailable } = useAuth();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  const [confirm, setConfirm] = useState('');
+  const [accepted, setAccepted] = useState(false);
+  const [busy, setBusy] = useState<'signup' | 'google' | null>(null);
 
-  const [termsAccepted, setTermsAccepted] = useState(false);
-
-  const onChange = (setter: (v: string) => void) => (t: string) => {
-    setter(t);
+  useEffect(() => () => {
     clearError();
+    clearNotice();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onChange = (setter: (v: string) => void) => (v: string) => {
+    setter(v);
+    if (error) clearError();
   };
 
-  const handleSignUp = () => {
-    if (!termsAccepted) {
-      return;
+  const submit = async () => {
+    setBusy('signup');
+    try {
+      await signUp(name, email, password, confirm);
+    } finally {
+      setBusy(null);
     }
-    signUp(name, email, password, confirmPassword);
   };
+
+  const strength = passwordStrength(password);
+  const strengthColor = strength.score <= 1 ? '#DC2626' : strength.score <= 3 ? c.amber : c.teal;
 
   return (
-    <KeyboardAvoidingView className="flex-1 bg-bg dark:bg-dark-bg" behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView contentContainerClassName="flex-grow" keyboardShouldPersistTaps="handled">
-        <LinearGradient colors={[colors.pinkPastel, colors.pinkPrimary]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}>
-          <SafeAreaView edges={['top']}>
-            <View className="items-center pt-8 pb-10 px-6">
-              <Mascot />
-              <Text className="text-2xl font-extrabold text-white mt-3">CycleWise</Text>
-              <Text className="text-sm text-white/80 font-semibold mt-1">Create an account to get started</Text>
+    <AuthLayout title="Create your account" subtitle={isCloudAvailable ? 'Your data is backed up privately and synced.' : 'Set up CycleWise on this phone.'}>
+      {notice ? (
+        <>
+          <Notice tone="teal" icon="mail-unread-outline" title="Check your inbox">
+            {notice}
+          </Notice>
+          <Button title="Go to sign in" variant="secondary" onPress={() => navigation.navigate('SignIn')} className="mb-6" />
+        </>
+      ) : (
+        <>
+          <Field icon="person-outline" label="First name" value={name} onChangeText={onChange(setName)} placeholder="Your name" autoCapitalize="words" autoComplete="name" textContentType="givenName" />
+          <Field
+            icon="mail-outline"
+            label="Email"
+            value={email}
+            onChangeText={onChange(setEmail)}
+            placeholder="you@example.com"
+            keyboardType="email-address"
+            autoComplete="email"
+            textContentType="emailAddress"
+          />
+          <Field
+            icon="lock-closed-outline"
+            label="Password"
+            value={password}
+            onChangeText={onChange(setPassword)}
+            placeholder="At least 8 characters"
+            secure
+            autoComplete="password-new"
+            textContentType="newPassword"
+          />
+          {password ? (
+            <View className="flex-row items-center -mt-2 mb-4">
+              {[0, 1, 2, 3, 4].map((i) => (
+                <View key={i} className="flex-1 h-1.5 rounded-full mr-1" style={{ backgroundColor: i < strength.score ? strengthColor : c.surface2 }} />
+              ))}
+              <Text className="text-xs font-bold ml-2" style={{ color: strengthColor }}>
+                {strength.label}
+              </Text>
             </View>
-          </SafeAreaView>
-        </LinearGradient>
+          ) : null}
+          <Field
+            icon="lock-closed-outline"
+            label="Confirm password"
+            value={confirm}
+            onChangeText={onChange(setConfirm)}
+            placeholder="Type it again"
+            secure
+            autoComplete="password-new"
+            textContentType="newPassword"
+          />
 
-        <View className="flex-1 px-6 -mt-6 rounded-t-3xl bg-bg dark:bg-dark-bg pt-8">
-          <Text className="text-xl font-extrabold text-text dark:text-dark-text mb-6">Sign Up</Text>
-
-          <View className="mb-4">
-            <Text className="text-xs font-bold text-muted dark:text-dark-muted mb-1.5">Name</Text>
-            <View className="flex-row items-center bg-white dark:bg-dark-card rounded-2xl px-4 shadow-sm border border-gray-100 dark:border-dark-border">
-              <Icon name={ICONS.nameField} size={18} color={colors.muted} />
-              <TextInput
-                value={name}
-                onChangeText={onChange(setName)}
-                placeholder="Your name"
-                placeholderTextColor="#C7C7CC"
-                className="flex-1 py-3.5 px-3 text-sm text-text dark:text-dark-text"
-              />
-            </View>
-          </View>
-
-          <View className="mb-4">
-            <Text className="text-xs font-bold text-muted dark:text-dark-muted mb-1.5">Email</Text>
-            <View className="flex-row items-center bg-white dark:bg-dark-card rounded-2xl px-4 shadow-sm border border-gray-100 dark:border-dark-border">
-              <Icon name={ICONS.mail} size={18} color={colors.muted} />
-              <TextInput
-                value={email}
-                onChangeText={onChange(setEmail)}
-                placeholder="you@example.com"
-                placeholderTextColor="#C7C7CC"
-                autoCapitalize="none"
-                keyboardType="email-address"
-                className="flex-1 py-3.5 px-3 text-sm text-text dark:text-dark-text"
-              />
-            </View>
-          </View>
-
-          <View className="mb-4">
-            <Text className="text-xs font-bold text-muted dark:text-dark-muted mb-1.5">Password</Text>
-            <View className="flex-row items-center bg-white dark:bg-dark-card rounded-2xl px-4 shadow-sm border border-gray-100 dark:border-dark-border">
-              <Icon name={ICONS.lockField} size={18} color={colors.muted} />
-              <TextInput
-                value={password}
-                onChangeText={onChange(setPassword)}
-                placeholder="At least 6 characters"
-                placeholderTextColor="#C7C7CC"
-                secureTextEntry={!showPassword}
-                autoCapitalize="none"
-                className="flex-1 py-3.5 px-3 text-sm text-text dark:text-dark-text"
-              />
-              <Pressable onPress={() => setShowPassword((v) => !v)} hitSlop={8}>
-                <Icon name={showPassword ? ICONS.eyeOff : ICONS.eye} size={18} color={colors.muted} />
-              </Pressable>
-            </View>
-          </View>
-
-          <View className="mb-4">
-            <Text className="text-xs font-bold text-muted dark:text-dark-muted mb-1.5">Confirm Password</Text>
-            <View className="flex-row items-center bg-white dark:bg-dark-card rounded-2xl px-4 shadow-sm border border-gray-100 dark:border-dark-border">
-              <Icon name={ICONS.lockField} size={18} color={colors.muted} />
-              <TextInput
-                value={confirmPassword}
-                onChangeText={onChange(setConfirmPassword)}
-                placeholder="Re-enter your password"
-                placeholderTextColor="#C7C7CC"
-                secureTextEntry={!showPassword}
-                autoCapitalize="none"
-                className="flex-1 py-3.5 px-3 text-sm text-text dark:text-dark-text"
-              />
-            </View>
-          </View>
-
-          <View className="flex-row items-center gap-2.5 mb-4">
-            <Pressable
-              onPress={() => setTermsAccepted(!termsAccepted)}
-              className={`w-5 h-5 rounded border items-center justify-center ${
-                termsAccepted ? 'bg-pink-primary border-pink-primary' : 'border-gray-300 dark:border-dark-border bg-white dark:bg-dark-card'
+          <Pressable
+            onPress={() => setAccepted((v) => !v)}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: accepted }}
+            className="flex-row items-start mb-4"
+          >
+            <View
+              className={`w-6 h-6 rounded-lg border-2 items-center justify-center mr-3 mt-0.5 ${
+                accepted ? 'bg-rose border-rose dark:bg-rose-night dark:border-rose-night' : `${tw.border} ${tw.surface}`
               }`}
             >
-              {termsAccepted && <Icon name="checkmark" size={14} color="#FFFFFF" />}
-            </Pressable>
-            <View className="flex-1 flex-row flex-wrap">
-              <Text className="text-xs text-muted dark:text-dark-muted font-semibold">I agree to the </Text>
-              <Pressable onPress={() => navigation.navigate('Terms')}>
-                <Text className="text-xs font-bold text-pink-primary underline">Terms & Conditions</Text>
-              </Pressable>
-              <Text className="text-xs text-muted dark:text-dark-muted font-semibold"> and </Text>
-              <Pressable onPress={() => navigation.navigate('PrivacyPolicy')}>
-                <Text className="text-xs font-bold text-pink-primary underline">Privacy Policy</Text>
-              </Pressable>
+              {accepted ? <Icon name="checkmark" size={15} color="#FFFFFF" /> : null}
             </View>
-          </View>
-
-          {!!error && <Text className="text-xs font-semibold text-red-500 mb-3 mt-1">{error}</Text>}
-
-          <Pressable
-            onPress={handleSignUp}
-            disabled={!termsAccepted}
-            className={`w-full py-4 rounded-full items-center shadow-md active:opacity-90 ${
-              termsAccepted ? 'bg-pink-primary' : 'bg-gray-300 dark:bg-dark-card-hover opacity-60'
-            }`}
-          >
-            <Text className="text-white text-base font-bold">Sign Up</Text>
+            <Text className={`flex-1 text-sm leading-5 ${tw.ink}`}>
+              I agree to the{' '}
+              <Text className={`font-bold underline ${tw.rose}`} onPress={() => navigation.navigate('Terms')}>
+                Terms
+              </Text>{' '}
+              and{' '}
+              <Text className={`font-bold underline ${tw.rose}`} onPress={() => navigation.navigate('PrivacyPolicy')}>
+                Privacy Policy
+              </Text>
+            </Text>
           </Pressable>
 
-          <View className="flex-row items-center gap-3 my-6">
-            <View className="flex-1 h-px bg-gray-200" />
-            <Text className="text-xs font-bold text-muted">OR</Text>
-            <View className="flex-1 h-px bg-gray-200" />
-          </View>
+          {error ? <Text className="text-sm font-semibold text-red-600 dark:text-red-400 mb-3">{error}</Text> : null}
 
-          <Pressable
-            onPress={signInWithGoogle}
-            className="w-full py-3.5 rounded-full bg-white border border-gray-200 flex-row items-center justify-center gap-3 shadow-sm active:opacity-80"
-          >
-            <Icon name={ICONS.google} size={20} color="#EA4335" />
-            <Text className="text-text text-sm font-bold">Continue with Google</Text>
-          </Pressable>
+          <Button title="Create account" onPress={submit} loading={busy === 'signup'} disabled={!accepted || busy === 'google'} />
 
-          <View className="flex-row justify-center gap-1 mt-8 mb-6">
-            <Text className="text-sm text-muted font-semibold">Already have an account?</Text>
-            <Pressable onPress={() => navigation.navigate('SignIn')}>
-              <Text className="text-sm font-bold text-pink-primary">Sign In</Text>
-            </Pressable>
-          </View>
-        </View>
-      </ScrollView>
-    </KeyboardAvoidingView>
+          {isCloudAvailable ? (
+            <>
+              <Divider label="OR" />
+              <Button
+                title="Sign up with Google"
+                icon="logo-google"
+                variant="outline"
+                disabled={!accepted}
+                loading={busy === 'google'}
+                onPress={async () => {
+                  setBusy('google');
+                  try {
+                    await signInWithGoogle();
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+              />
+            </>
+          ) : null}
+        </>
+      )}
+
+      <View className="flex-row justify-center mt-6 mb-8">
+        <Text className={`text-sm ${tw.muted}`}>Already have an account? </Text>
+        <Pressable onPress={() => navigation.navigate('SignIn')} hitSlop={8} accessibilityRole="link">
+          <Text className={`text-sm font-bold ${tw.rose}`}>Sign in</Text>
+        </Pressable>
+      </View>
+    </AuthLayout>
   );
 }

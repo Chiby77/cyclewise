@@ -1,172 +1,286 @@
-import React, { createContext, useContext, useEffect, useState, useMemo, useCallback } from 'react';
-import { format } from 'date-fns';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { AppState } from 'react-native';
 import { useAuth } from './AuthContext';
 import {
-  getLocalDailyLog,
-  getAllLocalDailyLogs,
-  getLoggedPeriodDates,
-  upsertLocalDailyLog,
   DailyLog,
+  UserProfile,
+  DEFAULT_PROFILE_VALUES,
+  emptyLog,
+  getAllLocalDailyLogs,
+  getLocalProfile,
+  hasFlow,
+  isLogEmpty,
+  upsertLocalDailyLog,
+  upsertLocalProfile,
+  deleteLocalDailyLog,
 } from '@/db/sqlite';
 import { syncService, subscribeToSyncUpdates } from '@/services/syncService';
 import {
-  getPadReminderConfig,
-  scheduleNextChangeReminder,
-  cancelPadReminders,
-} from '@/services/padReminderService';
+  buildCycleModel,
+  getDayInfo,
+  getPregnancyStatus,
+  getTodayStatus,
+  CycleModel,
+  DayInfo,
+  PregnancyStatus,
+  TodayStatus,
+} from '@/lib/cycleEngine';
+import { DateKey, addDaysKey, todayKey } from '@/lib/dates';
+import { syncCycleReminders } from '@/services/notifications';
+import { cancelPadReminders, getPadReminderConfig, scheduleNextChangeReminder } from '@/services/padReminderService';
+import { updateWidgetData } from '@/services/widgetService';
 
 type HealthContextValue = {
-  selectedDate: string;
-  setSelectedDate: (date: string) => void;
-  currentLog: DailyLog | null;
-  periodDays: string[];
-  allLogs: DailyLog[];
-  updateStat: (key: 'weight' | 'temperature' | 'sleep_minutes' | 'water_ml', value: number | null) => Promise<void>;
-  updateDailyLog: (updates: Partial<DailyLog>) => Promise<void>;
-  togglePeriodDate: (dateStr: string, flowLevel?: string) => Promise<void>;
-  setPeriodDates: (dates: string[]) => Promise<void>;
-  refreshHealthData: () => void;
+  today: DateKey;
+  profile: UserProfile;
+  /** False until a profile row exists on this device for the current user. */
+  profileExists: boolean;
+  updateProfile: (updates: Partial<UserProfile>) => void;
+  logs: DailyLog[];
+  getLog: (date: DateKey) => DailyLog;
+  saveLog: (date: DateKey, updates: Partial<DailyLog>) => DailyLog | null;
+  clearLog: (date: DateKey) => void;
+  periodDates: DateKey[];
+  setPeriodDates: (dates: DateKey[]) => void;
+  /** Mark a period starting on `start`, filling the expected length up to today. */
+  logPeriodStart: (start: DateKey) => void;
+  model: CycleModel;
+  status: TodayStatus;
+  dayInfo: (date: DateKey) => DayInfo;
+  pregnancy: PregnancyStatus | null;
+  isPregnancyMode: boolean;
+  refresh: () => void;
 };
 
 const HealthContext = createContext<HealthContextValue | undefined>(undefined);
 
-export function HealthProvider({ children }: { children: React.ReactNode }) {
-  const { userId } = useAuth();
-  const [selectedDate, setSelectedDate] = useState<string>(format(new Date(), 'yyyy-MM-dd'));
-  const [currentLog, setCurrentLog] = useState<DailyLog | null>(null);
-  const [periodDays, setPeriodDaysState] = useState<string[]>([]);
-  const [allLogs, setAllLogs] = useState<DailyLog[]>([]);
+function defaultProfile(id: string, name: string | null): UserProfile {
+  return { id, full_name: name, ...DEFAULT_PROFILE_VALUES };
+}
 
-  const loadDataForUser = useCallback(() => {
+export function HealthProvider({ children }: { children: React.ReactNode }) {
+  const { userId, userName } = useAuth();
+  const [today, setToday] = useState<DateKey>(() => todayKey());
+  const [logs, setLogs] = useState<DailyLog[]>([]);
+  const [profile, setProfile] = useState<UserProfile>(() => defaultProfile('', null));
+  const [profileExists, setProfileExists] = useState(false);
+
+  const load = useCallback(() => {
     if (!userId) {
-      setCurrentLog(null);
-      setPeriodDaysState([]);
-      setAllLogs([]);
+      setLogs([]);
+      setProfile(defaultProfile('', null));
+      setProfileExists(false);
       return;
     }
-    const log = getLocalDailyLog(userId, selectedDate);
-    const periods = getLoggedPeriodDates(userId);
-    const logs = getAllLocalDailyLogs(userId);
-
-    setCurrentLog(log);
-    setPeriodDaysState(periods);
-    setAllLogs(logs);
-  }, [userId, selectedDate]);
-
-  useEffect(() => {
-    loadDataForUser();
-  }, [loadDataForUser]);
+    try {
+      setLogs(getAllLocalDailyLogs(userId));
+      const stored = getLocalProfile(userId);
+      setProfile(stored ?? defaultProfile(userId, userName));
+      setProfileExists(Boolean(stored));
+    } catch (e) {
+      console.warn('[Health] load error:', e);
+    }
+  }, [userId, userName]);
 
   useEffect(() => {
-    const unsubscribe = subscribeToSyncUpdates(() => {
-      loadDataForUser();
-    });
-    return () => unsubscribe();
-  }, [loadDataForUser]);
+    load();
+    return subscribeToSyncUpdates(load);
+  }, [load]);
 
-  const updateDailyLog = async (updates: Partial<DailyLog>) => {
-    if (!userId) return;
-    const logId = currentLog?.id || `${userId}_${selectedDate}`;
-    const newLog = upsertLocalDailyLog({
-      id: logId,
-      user_id: userId,
-      log_date: selectedDate,
-      ...updates,
+  // Keep "today" correct when the app is left open overnight or resumed the next day.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        setToday(todayKey());
+        syncService.syncPendingData().catch(() => {});
+      }
     });
-    setCurrentLog(newLog);
-    loadDataForUser();
+    const timer = setInterval(() => setToday(todayKey()), 60 * 1000);
+    return () => {
+      sub.remove();
+      clearInterval(timer);
+    };
+  }, []);
+
+  const logsByDate = useMemo(() => {
+    const map = new Map<DateKey, DailyLog>();
+    logs.forEach((l) => map.set(l.log_date, l));
+    return map;
+  }, [logs]);
+
+  const periodDates = useMemo(() => logs.filter((l) => hasFlow(l.flow)).map((l) => l.log_date), [logs]);
+
+  const model = useMemo(
+    () =>
+      buildCycleModel(
+        periodDates,
+        { periodLength: profile.period_length, cycleLength: profile.cycle_length, lutealPhase: profile.luteal_phase },
+        today
+      ),
+    [periodDates, profile.period_length, profile.cycle_length, profile.luteal_phase, today]
+  );
+
+  const status = useMemo(() => getTodayStatus(model, today), [model, today]);
+  const dayInfo = useCallback((date: DateKey) => getDayInfo(model, date, today), [model, today]);
+
+  const isPregnancyMode = profile.goal === 'Track My Pregnancy';
+  const pregnancy = useMemo(() => {
+    if (!isPregnancyMode) return null;
+    const lmp = profile.pregnancy_lmp || model.currentCycleStart;
+    return lmp ? getPregnancyStatus(lmp, today) : null;
+  }, [isPregnancyMode, profile.pregnancy_lmp, model.currentCycleStart, today]);
+
+  const afterWrite = useCallback(() => {
+    load();
     syncService.syncPendingData().catch(console.warn);
-  };
+  }, [load]);
 
-  const updateStat = async (
-    key: 'weight' | 'temperature' | 'sleep_minutes' | 'water_ml',
-    value: number | null
-  ) => {
-    await updateDailyLog({ [key]: value });
-  };
+  const updateProfile = useCallback(
+    (updates: Partial<UserProfile>) => {
+      if (!userId) return;
+      const updated = upsertLocalProfile({ id: userId, ...updates });
+      setProfile(updated);
+      setProfileExists(true);
+      syncService.syncPendingData().catch(console.warn);
+    },
+    [userId]
+  );
 
-  const togglePeriodDate = async (dateStr: string, flowLevel: string = 'Medium') => {
-    if (!userId) return;
-    const existing = getLocalDailyLog(userId, dateStr);
-    const isPeriodCurrently = Boolean(existing?.flow && existing.flow !== 'None');
+  const getLog = useCallback(
+    (date: DateKey) => logsByDate.get(date) ?? emptyLog(userId || 'guest', date),
+    [logsByDate, userId]
+  );
 
-    const newFlow = isPeriodCurrently ? null : flowLevel;
-    const logId = existing?.id || `${userId}_${dateStr}`;
+  const saveLog = useCallback(
+    (date: DateKey, updates: Partial<DailyLog>) => {
+      if (!userId) return null;
+      const merged = { ...getLog(date), ...updates };
+      if (isLogEmpty(merged)) {
+        if (logsByDate.has(date)) deleteLocalDailyLog(userId, date);
+        afterWrite();
+        return null;
+      }
+      const saved = upsertLocalDailyLog({ ...updates, user_id: userId, log_date: date });
+      afterWrite();
+      return saved;
+    },
+    [userId, getLog, logsByDate, afterWrite]
+  );
 
-    upsertLocalDailyLog({
-      id: logId,
-      user_id: userId,
-      log_date: dateStr,
-      flow: newFlow,
-    });
+  const clearLog = useCallback(
+    (date: DateKey) => {
+      if (!userId) return;
+      deleteLocalDailyLog(userId, date);
+      afterWrite();
+    },
+    [userId, afterWrite]
+  );
 
-    loadDataForUser();
-    syncService.syncPendingData().catch(console.warn);
-  };
-
-  const setPeriodDates = async (dates: string[]) => {
-    if (!userId) return;
-    // Current period dates
-    const current = getLoggedPeriodDates(userId);
-    const datesSet = new Set(dates);
-
-    // Turn off flow for dates removed
-    for (const d of current) {
-      if (!datesSet.has(d)) {
-        const log = getLocalDailyLog(userId, d);
-        if (log) {
-          upsertLocalDailyLog({
-            id: log.id,
-            user_id: userId,
-            log_date: d,
-            flow: null,
-          });
+  const setPeriodDates = useCallback(
+    (dates: DateKey[]) => {
+      if (!userId) return;
+      const next = new Set(dates.filter((d) => d <= today));
+      const current = new Set(periodDates);
+      for (const d of current) {
+        if (!next.has(d)) {
+          const merged = { ...getLog(d), flow: null };
+          if (isLogEmpty(merged)) deleteLocalDailyLog(userId, d);
+          else upsertLocalDailyLog({ user_id: userId, log_date: d, flow: null });
         }
       }
+      for (const d of next) {
+        if (!current.has(d)) upsertLocalDailyLog({ user_id: userId, log_date: d, flow: 'Medium' });
+      }
+      afterWrite();
+    },
+    [userId, today, periodDates, getLog, afterWrite]
+  );
+
+  const logPeriodStart = useCallback(
+    (start: DateKey) => {
+      const days: DateKey[] = [];
+      for (let i = 0; i < model.avgPeriodLength; i++) {
+        const d = addDaysKey(start, i);
+        if (d > today) break;
+        days.push(d);
+      }
+      setPeriodDates(Array.from(new Set([...periodDates, ...days])));
+    },
+    [model.avgPeriodLength, today, periodDates, setPeriodDates]
+  );
+
+  // ---- Side effects that depend on predictions ----
+  useEffect(() => {
+    if (!userId) return;
+    syncCycleReminders({
+      nextPeriodStart: model.nextPeriodStart,
+      fertileStart: status.fertileStart,
+      ovulation: status.ovulation,
+      isPregnancyMode,
+    }).catch(() => {});
+  }, [userId, model.nextPeriodStart, status.fertileStart, status.ovulation, isPregnancyMode]);
+
+  const todayFlow = logsByDate.get(today)?.flow ?? null;
+  const isHeavyToday = todayFlow === 'Heavy' || todayFlow === 'Blood Clots';
+  useEffect(() => {
+    if (!userId) return;
+    if (!status.isOnPeriod) {
+      cancelPadReminders().catch(() => {});
+      return;
     }
+    getPadReminderConfig()
+      .then((cfg) => (cfg.enabled ? scheduleNextChangeReminder(cfg, isHeavyToday) : undefined))
+      .catch(() => {});
+  }, [userId, status.isOnPeriod, isHeavyToday]);
 
-    // Turn on flow for new dates
-    for (const d of dates) {
-      const log = getLocalDailyLog(userId, d);
-      upsertLocalDailyLog({
-        id: log?.id || `${userId}_${d}`,
-        user_id: userId,
-        log_date: d,
-        flow: log?.flow || 'Medium',
-      });
-    }
+  useEffect(() => {
+    if (!userId) return;
+    updateWidgetData({
+      currentCycleDay: status.cycleDay ?? 0,
+      waterIntake: logsByDate.get(today)?.water_ml ?? 0,
+      waterGoal: profile.water_goal_ml,
+    }).catch(() => {});
+  }, [userId, status.cycleDay, logsByDate, today, profile.water_goal_ml]);
 
-    // Lifecycle check for Pad/Tampon reminders
-    const todayKey = format(new Date(), 'yyyy-MM-dd');
-    const isTodayActive = datesSet.has(todayKey);
-    if (!isTodayActive) {
-      cancelPadReminders().catch(console.warn);
-    } else {
-      getPadReminderConfig().then((cfg) => {
-        if (cfg.enabled) {
-          scheduleNextChangeReminder(cfg).catch(console.warn);
-        }
-      });
-    }
-
-    loadDataForUser();
-    syncService.syncPendingData().catch(console.warn);
-  };
-
-  const value = useMemo(
+  const value = useMemo<HealthContextValue>(
     () => ({
-      selectedDate,
-      setSelectedDate,
-      currentLog,
-      periodDays,
-      allLogs,
-      updateStat,
-      updateDailyLog,
-      togglePeriodDate,
+      today,
+      profile,
+      profileExists,
+      updateProfile,
+      logs,
+      getLog,
+      saveLog,
+      clearLog,
+      periodDates,
       setPeriodDates,
-      refreshHealthData: loadDataForUser,
+      logPeriodStart,
+      model,
+      status,
+      dayInfo,
+      pregnancy,
+      isPregnancyMode,
+      refresh: load,
     }),
-    [selectedDate, currentLog, periodDays, allLogs, loadDataForUser]
+    [
+      today,
+      profile,
+      profileExists,
+      updateProfile,
+      logs,
+      getLog,
+      saveLog,
+      clearLog,
+      periodDates,
+      setPeriodDates,
+      logPeriodStart,
+      model,
+      status,
+      dayInfo,
+      pregnancy,
+      isPregnancyMode,
+      load,
+    ]
   );
 
   return <HealthContext.Provider value={value}>{children}</HealthContext.Provider>;
@@ -174,8 +288,6 @@ export function HealthProvider({ children }: { children: React.ReactNode }) {
 
 export function useHealth() {
   const ctx = useContext(HealthContext);
-  if (!ctx) {
-    throw new Error('useHealth must be used within a HealthProvider');
-  }
+  if (!ctx) throw new Error('useHealth must be used within a HealthProvider');
   return ctx;
 }

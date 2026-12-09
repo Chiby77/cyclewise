@@ -11,7 +11,7 @@ export type WidgetData = {
 const WIDGET_STORAGE_KEY = '@cyclewise_widget_data';
 const DEFAULT_WIDGET_DATA: WidgetData = {
   currentCycleDay: 1,
-  waterIntake: 800,
+  waterIntake: 0,
   waterGoal: 2000,
   lastUpdated: new Date().toISOString(),
 };

@@ -1,235 +1,195 @@
-import React, { useState, useRef, useEffect } from 'react';
-import {
-  View,
-  Text,
-  Pressable,
-  TextInput,
-  ScrollView,
-  KeyboardAvoidingView,
-  Platform,
-  ActivityIndicator,
-  Keyboard,
-} from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { View, Text, Pressable, TextInput, ScrollView, KeyboardAvoidingView, Platform, ActivityIndicator, Keyboard } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useRoute } from '@react-navigation/native';
+import { Header, IconButton, Notice } from '@/components/ui';
 import { Icon } from '@/components/Icon';
-import { ICONS } from '@/theme/icon-map';
-import { colors } from '@/theme/colors';
-import { sendGroqChat, ChatMessage } from '@/lib/groq';
-import type { AppNavigationProp } from '@/navigation/types';
-import { useTheme } from '@/context/ThemeContext';
+import { sendGroqChat, ChatMessage, AiUnavailableError, getAiBackend } from '@/lib/groq';
+import { useHealth } from '@/context/HealthContext';
+import { useColors } from '@/context/ThemeContext';
+import { tw } from '@/theme/tw';
+import { PHASE_INFO } from '@/lib/cycleEngine';
+import { addDaysKey, formatShort } from '@/lib/dates';
 
-const QUICK_SUGGESTIONS = [
-  'How can I naturally ease cramps?',
-  'What foods boost energy during period?',
-  'Common signs of ovulation',
-  'Why does mood change before period?',
-];
+const GREETING: ChatMessage = {
+  role: 'assistant',
+  content: "Hi! I'm the CycleWise assistant. Ask me about your cycle, symptoms, fertility or wellbeing. I can see your cycle summary but I'm not a doctor.",
+};
+
+type UiMessage = ChatMessage & { error?: boolean };
 
 export function AIHealthAssistantScreen() {
-  const navigation = useNavigation<AppNavigationProp>();
   const insets = useSafeAreaInsets();
-  const { isDark, themeColors } = useTheme();
-
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      role: 'assistant',
-      content:
-        "Hello! I'm your CycleWise AI Health Assistant. How can I help you with your cycle, symptoms, or wellness today?",
-    },
-  ]);
+  const route = useRoute<any>();
+  const c = useColors();
+  const { status, model, logs, today, profile, pregnancy } = useHealth();
+  const [messages, setMessages] = useState<UiMessage[]>([GREETING]);
   const [input, setInput] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const scrollViewRef = useRef<ScrollView>(null);
+  const [loading, setLoading] = useState(false);
+  const scrollRef = useRef<any>(null);
+  const available = getAiBackend() !== 'none';
+
+  // A compact, non-identifying summary so answers can be personal.
+  const context = useMemo(() => {
+    const parts: string[] = [`Goal: ${profile.goal}.`];
+    if (pregnancy) parts.push(`Pregnant, ${pregnancy.weeks} weeks ${pregnancy.days} days, trimester ${pregnancy.trimester}.`);
+    else if (status.hasData) {
+      parts.push(`Cycle day ${status.cycleDay}; phase: ${status.phase ? PHASE_INFO[status.phase].label : 'unknown'}.`);
+      parts.push(`Average cycle ${model.avgCycleLength} days, period ${model.avgPeriodLength} days, regularity: ${model.regularity}.`);
+      if (status.isLate) parts.push(`Period is ${status.daysLate} days late.`);
+      else if (status.daysUntilPeriod !== null) parts.push(`Next period in about ${status.daysUntilPeriod} days.`);
+    } else parts.push('No periods logged yet.');
+    const since = addDaysKey(today, -7);
+    const recent = logs.filter((l) => l.log_date >= since);
+    const symptoms = Array.from(new Set(recent.flatMap((l) => [...l.symptoms, ...l.moods, ...l.digestion]))).slice(0, 12);
+    if (symptoms.length) parts.push(`Logged in the last 7 days: ${symptoms.join(', ')}.`);
+    return parts.join(' ');
+  }, [profile.goal, pregnancy, status, model, logs, today]);
+
+  const suggestions = useMemo(() => {
+    const s: string[] = [];
+    if (status.isLate) s.push(`My period is ${status.daysLate} days late — what could cause that?`);
+    if (status.phase === 'menstrual') s.push('How can I ease period cramps naturally?');
+    if (status.phase === 'luteal') s.push('How can I manage PMS this week?');
+    if (status.phase === 'fertile' || status.phase === 'ovulation') s.push('What are the signs I’m ovulating?');
+    if (profile.goal === 'Try to conceive') s.push('How can I improve my chances of conceiving?');
+    if (pregnancy) s.push(`What should I expect at ${pregnancy.weeks} weeks pregnant?`);
+    s.push('What’s a normal cycle length?', 'Which foods help with low energy on my period?');
+    return Array.from(new Set(s)).slice(0, 4);
+  }, [status, profile.goal, pregnancy]);
+
+  const scrollToEnd = () => setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
 
   useEffect(() => {
-    const showSub = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
-      () => {
-        setTimeout(() => {
-          scrollViewRef.current?.scrollToEnd({ animated: true });
-        }, 100);
-      }
-    );
-    return () => showSub.remove();
+    const sub = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow', scrollToEnd);
+    return () => sub.remove();
   }, []);
 
-  const handleSend = async (textToSend?: string) => {
-    const query = (textToSend || input).trim();
-    if (!query || isLoading) return;
-
-    const userMsg: ChatMessage = { role: 'user', content: query };
-    const updatedMessages = [...messages, userMsg];
-    setMessages(updatedMessages);
+  const send = async (text?: string) => {
+    const query = (text ?? input).trim();
+    if (!query || loading) return;
+    const history = messages.filter((m) => !m.error && m !== GREETING);
+    const next: UiMessage[] = [...messages, { role: 'user', content: query }];
+    setMessages(next);
     setInput('');
-    setIsLoading(true);
-
-    setTimeout(() => {
-      scrollViewRef.current?.scrollToEnd({ animated: true });
-    }, 100);
-
+    setLoading(true);
+    scrollToEnd();
     try {
-      const response = await sendGroqChat(query, messages);
-      setMessages([...updatedMessages, { role: 'assistant', content: response }]);
+      const reply = await sendGroqChat(query, history, context);
+      setMessages([...next, { role: 'assistant', content: reply }]);
     } catch (err: any) {
-      setMessages([
-        ...updatedMessages,
-        {
-          role: 'assistant',
-          content:
-            "I'm having trouble connecting right now. Please check your network connection or try again shortly.",
-        },
-      ]);
+      const msg =
+        err instanceof AiUnavailableError
+          ? 'The assistant isn’t switched on in this version of the app yet.'
+          : 'I couldn’t reach the assistant. Check your connection and try again.';
+      setMessages([...next, { role: 'assistant', content: msg, error: true }]);
     } finally {
-      setIsLoading(false);
-      setTimeout(() => {
-        scrollViewRef.current?.scrollToEnd({ animated: true });
-      }, 100);
+      setLoading(false);
+      scrollToEnd();
     }
   };
 
+  // Allow other screens to open the assistant with a question.
+  useEffect(() => {
+    if (route.params?.prompt) send(route.params.prompt);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+
   return (
-    <SafeAreaView edges={['top']} className="flex-1 bg-card dark:bg-dark-card">
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
-      >
+    <View className={`flex-1 ${tw.canvas}`}>
+      <Header
+        title="CycleWise AI"
+        subtitle="Personal guidance, not medical advice"
+        right={<IconButton icon="refresh" accessibilityLabel="Start a new chat" onPress={() => setMessages([GREETING])} size={36} />}
+      />
+      <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <ScrollView ref={scrollRef} className="flex-1" contentContainerClassName="px-4 pt-2 pb-4" keyboardShouldPersistTaps="handled">
+          {!available ? (
+            <Notice tone="amber" icon="construct-outline" title="Assistant not configured">
+              This build doesn’t have an AI service connected. See the README to deploy the ai-chat function.
+            </Notice>
+          ) : null}
 
-        <View className="flex-row items-center justify-between px-4 py-3 border-b border-gray-100 dark:border-dark-border bg-card dark:bg-dark-card">
-          <Pressable onPress={() => navigation.goBack()} className="p-1 active:opacity-70">
-            <Icon name={ICONS.back} size={22} color={colors.pinkPrimary} />
-          </Pressable>
-          <View className="items-center">
-            <View className="flex-row items-center gap-1.5">
-              <Text className="text-base font-extrabold text-text dark:text-dark-text">AI Health Assistant</Text>
-              <View className="w-2 h-2 rounded-full bg-emerald-500" />
+          {messages.map((m, i) => {
+            const mine = m.role === 'user';
+            return (
+              <View key={i} className={`mb-3 flex-row ${mine ? 'justify-end' : 'justify-start'}`}>
+                {!mine ? (
+                  <View className={`w-8 h-8 rounded-full items-center justify-center mr-2 mt-1 ${tw.violetSoftBg}`}>
+                    <Icon name={m.error ? 'alert-circle-outline' : 'sparkles'} size={15} color={m.error ? c.amber : c.violet} />
+                  </View>
+                ) : null}
+                <View
+                  className={`max-w-[82%] rounded-3xl px-4 py-3 ${mine ? `${tw.roseBg} rounded-br-md` : `${tw.surface} border ${tw.border} rounded-bl-md`}`}
+                >
+                  <Text className={`text-[15px] leading-[22px] ${mine ? 'text-white' : tw.ink}`} selectable>
+                    {m.content}
+                  </Text>
+                  {m.error && lastUser ? (
+                    <Pressable onPress={() => send(lastUser.content)} className="mt-2 active:opacity-60" hitSlop={6}>
+                      <Text className={`text-sm font-bold ${tw.rose}`}>Try again</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              </View>
+            );
+          })}
+
+          {loading ? (
+            <View className="flex-row items-center mb-3">
+              <View className={`w-8 h-8 rounded-full items-center justify-center mr-2 ${tw.violetSoftBg}`}>
+                <ActivityIndicator size="small" color={c.violet} />
+              </View>
+              <Text className={`text-sm ${tw.muted}`}>Thinking…</Text>
             </View>
-            <Text className="text-[10px] font-semibold text-muted dark:text-dark-muted">Powered by Groq LLaMA</Text>
-          </View>
-          <Pressable
-            onPress={() =>
-              setMessages([
-                {
-                  role: 'assistant',
-                  content:
-                    "Hello! I'm your CycleWise AI Health Assistant. How can I help you with your cycle, symptoms, or wellness today?",
-                },
-              ])
-            }
-            className="p-1 active:opacity-70"
-          >
-            <Icon name={ICONS.refresh} size={18} color={isDark ? themeColors.muted : colors.muted} />
-          </Pressable>
-        </View>
+          ) : null}
 
-        <View className="flex-1 bg-bg dark:bg-dark-bg">
-          <ScrollView
-            ref={scrollViewRef}
-            className="flex-1 px-4"
-            contentContainerClassName="py-4 pb-4"
-            keyboardShouldPersistTaps="handled"
-          >
-
-            <View className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-2xl p-3.5 mb-4 flex-row items-start gap-2.5">
-              <Icon name={ICONS.warning} size={18} color="#D97706" />
-              <Text className="text-xs text-amber-900 dark:text-amber-200 flex-1 font-medium leading-relaxed">
-                Medical Disclaimer: Information provided is for educational and wellness guidance only.
-                Always consult a physician for medical diagnosis or emergencies.
+          {messages.length === 1 && !loading ? (
+            <View className="mt-2">
+              <Text className={`text-xs font-bold uppercase tracking-wider mb-2 ${tw.muted}`}>Try asking</Text>
+              {suggestions.map((s) => (
+                <Pressable
+                  key={s}
+                  onPress={() => send(s)}
+                  className={`flex-row items-center rounded-2xl px-4 py-3 mb-2 border ${tw.surface} ${tw.border} active:opacity-70`}
+                >
+                  <Icon name="chatbubble-ellipses-outline" size={16} color={c.rose} style={{ marginRight: 10 }} />
+                  <Text className={`flex-1 text-sm font-semibold ${tw.ink}`}>{s}</Text>
+                </Pressable>
+              ))}
+              <Text className={`text-xs mt-3 leading-4 ${tw.muted}`}>
+                Shared with the assistant: your goal, cycle day, averages and symptoms from the last week (as of {formatShort(today)}). Never your name
+                or email. In an emergency, contact local emergency services.
               </Text>
             </View>
+          ) : null}
+        </ScrollView>
 
-            {messages.map((msg, index) => {
-              const isUser = msg.role === 'user';
-              return (
-                <View
-                  key={index}
-                  className={`mb-3 flex-row ${isUser ? 'justify-end' : 'justify-start'}`}
-                >
-                  {!isUser && (
-                    <View className="w-8 h-8 rounded-full bg-pink-light dark:bg-dark-card-hover items-center justify-center mr-2 mt-1">
-                      <Icon name={ICONS.sparkles} size={16} color={colors.pinkPrimary} />
-                    </View>
-                  )}
-                  <View
-                    className={`max-w-[80%] rounded-2xl px-4 py-3 shadow-sm ${
-                      isUser
-                        ? 'bg-pink-primary'
-                        : 'bg-card dark:bg-dark-card border border-gray-100 dark:border-dark-border'
-                    }`}
-                  >
-                    <Text
-                      className={`text-sm leading-relaxed ${
-                        isUser ? 'text-white font-medium' : 'text-text dark:text-dark-text'
-                      }`}
-                    >
-                      {msg.content}
-                    </Text>
-                  </View>
-                </View>
-              );
-            })}
-
-            {isLoading && (
-              <View className="flex-row items-center gap-2 mb-3">
-                <View className="w-8 h-8 rounded-full bg-pink-light dark:bg-dark-card-hover items-center justify-center mr-2">
-                  <ActivityIndicator size="small" color={colors.pinkPrimary} />
-                </View>
-                <View className="bg-card dark:bg-dark-card rounded-2xl px-4 py-3 border border-gray-100 dark:border-dark-border">
-                  <Text className="text-xs font-semibold text-muted dark:text-dark-muted">CycleWise AI is thinking...</Text>
-                </View>
-              </View>
-            )}
-
-            {messages.length <= 2 && !isLoading && (
-              <View className="mt-4">
-                <Text className="text-xs font-bold text-muted dark:text-dark-muted mb-2">Suggested questions:</Text>
-                <View className="flex-row flex-wrap gap-2">
-                  {QUICK_SUGGESTIONS.map((item) => (
-                    <Pressable
-                      key={item}
-                      onPress={() => handleSend(item)}
-                      className="bg-card dark:bg-dark-card border border-pink-light dark:border-dark-border rounded-full px-3.5 py-2 active:opacity-80 shadow-sm"
-                    >
-                      <Text className="text-xs font-semibold text-pink-primary">{item}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-              </View>
-            )}
-          </ScrollView>
-        </View>
-
-        <View
-          className="bg-card dark:bg-dark-card border-t border-gray-100 dark:border-dark-border px-4 py-2"
-          style={{ paddingBottom: Math.max(insets.bottom, 8) }}
-        >
-          <View className="flex-row items-center gap-2">
+        <View className={`px-3 pt-2 border-t ${tw.surface} ${tw.border}`} style={{ paddingBottom: Math.max(insets.bottom, 10) }}>
+          <View className="flex-row items-end">
             <TextInput
               value={input}
               onChangeText={setInput}
-              placeholder="Ask about cycle, cramps, mood, nutrition..."
-              placeholderTextColor="#9CA3AF"
+              placeholder="Ask a question…"
+              placeholderTextColor="#A89BA4"
               multiline
-              maxLength={500}
-              className="flex-1 max-h-24 bg-gray-100 dark:bg-dark-card-hover rounded-2xl px-4 py-3 text-sm text-text dark:text-dark-text"
+              maxLength={600}
+              className={`flex-1 max-h-28 rounded-3xl px-4 py-3 text-[15px] ${tw.surface2} ${tw.ink}`}
+              accessibilityLabel="Message"
             />
             <Pressable
-              onPress={() => handleSend()}
-              disabled={!input.trim() || isLoading}
-              className={`w-11 h-11 rounded-full items-center justify-center ${
-                input.trim() && !isLoading ? 'bg-pink-primary active:opacity-90' : 'bg-gray-200 dark:bg-dark-card-hover'
-              }`}
+              onPress={() => send()}
+              disabled={!input.trim() || loading}
+              accessibilityRole="button"
+              accessibilityLabel="Send"
+              className={`w-11 h-11 rounded-full items-center justify-center ml-2 ${input.trim() && !loading ? tw.roseBg : tw.surface2}`}
             >
-              <Icon
-                name={ICONS.send}
-                size={18}
-                color={input.trim() && !isLoading ? 'white' : '#9CA3AF'}
-              />
+              <Icon name="arrow-up" size={20} color={input.trim() && !loading ? '#FFFFFF' : c.muted} />
             </Pressable>
           </View>
         </View>
       </KeyboardAvoidingView>
-    </SafeAreaView>
+    </View>
   );
 }

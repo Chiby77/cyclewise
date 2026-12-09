@@ -1,5 +1,7 @@
 import * as SQLite from 'expo-sqlite';
 
+export type MeasurementSystem = 'SI' | 'Imperial';
+
 export type UserProfile = {
   id: string;
   full_name: string | null;
@@ -7,8 +9,12 @@ export type UserProfile = {
   period_length: number;
   cycle_length: number;
   luteal_phase: number;
-  measurement_system: string;
+  measurement_system: MeasurementSystem;
   app_lock_enabled: boolean;
+  /** First day of the last menstrual period used for pregnancy mode (yyyy-MM-dd). */
+  pregnancy_lmp: string | null;
+  onboarded: boolean;
+  water_goal_ml: number;
   is_dirty?: number;
   is_deleted?: number;
   updated_at?: string;
@@ -37,6 +43,28 @@ export type DailyLog = {
   updated_at?: string;
 };
 
+export const GOALS = ['Track My Cycle', 'Try to conceive', 'Track My Pregnancy'] as const;
+export type Goal = (typeof GOALS)[number];
+
+export const DEFAULT_PROFILE_VALUES = {
+  goal: 'Track My Cycle' as Goal,
+  period_length: 5,
+  cycle_length: 28,
+  luteal_phase: 14,
+  measurement_system: 'SI' as MeasurementSystem,
+  app_lock_enabled: false,
+  pregnancy_lmp: null as string | null,
+  onboarded: false,
+  water_goal_ml: 2000,
+};
+
+/** Values that mean "no bleeding" in older app versions. */
+const NO_FLOW_VALUES = new Set(['', 'None', 'none', 'No flow']);
+
+export function hasFlow(flow: string | null | undefined): boolean {
+  return Boolean(flow) && !NO_FLOW_VALUES.has(flow as string);
+}
+
 let dbInstance: SQLite.SQLiteDatabase | null = null;
 
 export function getDatabase(): SQLite.SQLiteDatabase {
@@ -45,6 +73,8 @@ export function getDatabase(): SQLite.SQLiteDatabase {
   }
   return dbInstance;
 }
+
+const SCHEMA_VERSION = 2;
 
 export function initDatabase() {
   const db = getDatabase();
@@ -89,63 +119,176 @@ export function initDatabase() {
       updated_at TEXT,
       UNIQUE(user_id, log_date)
     );
+
+    CREATE INDEX IF NOT EXISTS idx_daily_logs_user_date ON daily_logs(user_id, log_date);
+    CREATE INDEX IF NOT EXISTS idx_daily_logs_dirty ON daily_logs(is_dirty);
   `);
+
+  const row = db.getFirstSync<{ user_version: number }>('PRAGMA user_version;');
+  const version = row?.user_version ?? 0;
+
+  if (version < 2) {
+    const cols = db.getAllSync<{ name: string }>(`PRAGMA table_info(profiles);`).map((c) => c.name);
+    if (!cols.includes('pregnancy_lmp')) db.execSync(`ALTER TABLE profiles ADD COLUMN pregnancy_lmp TEXT;`);
+    if (!cols.includes('onboarded')) {
+      db.execSync(`ALTER TABLE profiles ADD COLUMN onboarded INTEGER DEFAULT 0;`);
+      // People upgrading from v1 have already used the app — don't send them through onboarding.
+      db.execSync(`UPDATE profiles SET onboarded = 1;`);
+    }
+    if (!cols.includes('water_goal_ml')) db.execSync(`ALTER TABLE profiles ADD COLUMN water_goal_ml INTEGER DEFAULT 2000;`);
+    // v1 saved a default "Light" flow when users opened the log without choosing one. We cannot tell
+    // those apart from real entries, so we leave them — but normalise legacy "None" values.
+    db.execSync(`UPDATE daily_logs SET flow = NULL WHERE flow IN ('', 'None', 'none');`);
+  }
+
+  if (version !== SCHEMA_VERSION) {
+    db.execSync(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+  }
 }
 
 function parseJson<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback;
   try {
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return parsed ?? fallback;
   } catch {
     return fallback;
   }
 }
 
-export function getLocalProfile(userId: string): UserProfile | null {
-  const db = getDatabase();
-  const row = db.getFirstSync<any>(
-    `SELECT * FROM profiles WHERE id = ? AND is_deleted = 0 LIMIT 1;`,
-    [userId]
-  );
-  if (!row) return null;
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+}
 
+function rowToProfile(row: any): UserProfile {
   return {
     id: row.id,
-    full_name: row.full_name,
-    goal: row.goal || 'Track My Cycle',
-    period_length: row.period_length ?? 5,
-    cycle_length: row.cycle_length ?? 28,
-    luteal_phase: row.luteal_phase ?? 14,
-    measurement_system: row.measurement_system || 'SI',
+    full_name: row.full_name ?? null,
+    goal: row.goal || DEFAULT_PROFILE_VALUES.goal,
+    period_length: row.period_length ?? DEFAULT_PROFILE_VALUES.period_length,
+    cycle_length: row.cycle_length ?? DEFAULT_PROFILE_VALUES.cycle_length,
+    luteal_phase: row.luteal_phase ?? DEFAULT_PROFILE_VALUES.luteal_phase,
+    measurement_system: row.measurement_system === 'Imperial' ? 'Imperial' : 'SI',
     app_lock_enabled: Boolean(row.app_lock_enabled),
+    pregnancy_lmp: row.pregnancy_lmp ?? null,
+    onboarded: Boolean(row.onboarded),
+    water_goal_ml: row.water_goal_ml ?? DEFAULT_PROFILE_VALUES.water_goal_ml,
     is_dirty: row.is_dirty ?? 0,
     is_deleted: row.is_deleted ?? 0,
-    updated_at: row.updated_at,
+    updated_at: row.updated_at ?? undefined,
   };
 }
 
-export function upsertLocalProfile(profile: Partial<UserProfile> & { id: string }, isDirty: number = 1): UserProfile {
+function rowToLog(row: any): DailyLog {
+  return {
+    id: row.id,
+    user_id: row.user_id,
+    log_date: row.log_date,
+    flow: hasFlow(row.flow) ? row.flow : null,
+    symptoms: asStringArray(parseJson<unknown>(row.symptoms, [])),
+    moods: asStringArray(parseJson<unknown>(row.moods, [])),
+    sex_activity: asStringArray(parseJson<unknown>(row.sex_activity, [])),
+    physical_activity: asStringArray(parseJson<unknown>(row.physical_activity, [])),
+    other_factors: asStringArray(parseJson<unknown>(row.other_factors, [])),
+    discharge: row.discharge ?? null,
+    digestion: asStringArray(parseJson<unknown>(row.digestion, [])),
+    tests: parseJson<DailyLog['tests']>(row.tests, null),
+    weight: row.weight ?? null,
+    temperature: row.temperature ?? null,
+    sleep_minutes: row.sleep_minutes ?? null,
+    water_ml: row.water_ml ?? null,
+    note: row.note ?? null,
+    is_dirty: row.is_dirty ?? 0,
+    is_deleted: row.is_deleted ?? 0,
+    updated_at: row.updated_at ?? undefined,
+  };
+}
+
+export function emptyLog(userId: string, logDate: string): DailyLog {
+  return {
+    id: `${userId}_${logDate}`,
+    user_id: userId,
+    log_date: logDate,
+    flow: null,
+    symptoms: [],
+    moods: [],
+    sex_activity: [],
+    physical_activity: [],
+    other_factors: [],
+    discharge: null,
+    digestion: [],
+    tests: null,
+    weight: null,
+    temperature: null,
+    sleep_minutes: null,
+    water_ml: null,
+    note: null,
+  };
+}
+
+/** True when a log carries no information worth keeping. */
+export function isLogEmpty(log: DailyLog): boolean {
+  return (
+    !hasFlow(log.flow) &&
+    log.symptoms.length === 0 &&
+    log.moods.length === 0 &&
+    log.sex_activity.length === 0 &&
+    log.physical_activity.length === 0 &&
+    log.other_factors.length === 0 &&
+    !log.discharge &&
+    log.digestion.length === 0 &&
+    !log.tests?.pregnancy &&
+    !log.tests?.ovulation &&
+    log.weight == null &&
+    log.temperature == null &&
+    log.sleep_minutes == null &&
+    !log.water_ml &&
+    !log.note?.trim()
+  );
+}
+
+// -------------------------------------------------------------
+// PROFILES
+// -------------------------------------------------------------
+
+export function getLocalProfile(userId: string): UserProfile | null {
+  const db = getDatabase();
+  const row = db.getFirstSync<any>(`SELECT * FROM profiles WHERE id = ? AND is_deleted = 0 LIMIT 1;`, [userId]);
+  return row ? rowToProfile(row) : null;
+}
+
+export function upsertLocalProfile(
+  profile: Partial<UserProfile> & { id: string },
+  isDirty: number = 1,
+  updatedAt?: string
+): UserProfile {
   const db = getDatabase();
   const existing = getLocalProfile(profile.id);
-  const now = new Date().toISOString();
+  const now = updatedAt || new Date().toISOString();
+  const pick = <K extends keyof UserProfile>(key: K, fallback: UserProfile[K]): UserProfile[K] =>
+    profile[key] !== undefined ? (profile[key] as UserProfile[K]) : existing ? existing[key] : fallback;
 
   const merged: UserProfile = {
     id: profile.id,
-    full_name: profile.full_name !== undefined ? profile.full_name : existing?.full_name || null,
-    goal: profile.goal !== undefined ? profile.goal : existing?.goal || 'Track My Cycle',
-    period_length: profile.period_length !== undefined ? profile.period_length : existing?.period_length ?? 5,
-    cycle_length: profile.cycle_length !== undefined ? profile.cycle_length : existing?.cycle_length ?? 28,
-    luteal_phase: profile.luteal_phase !== undefined ? profile.luteal_phase : existing?.luteal_phase ?? 14,
-    measurement_system: profile.measurement_system !== undefined ? profile.measurement_system : existing?.measurement_system || 'SI',
-    app_lock_enabled: profile.app_lock_enabled !== undefined ? profile.app_lock_enabled : existing?.app_lock_enabled ?? false,
+    full_name: pick('full_name', null),
+    goal: pick('goal', DEFAULT_PROFILE_VALUES.goal),
+    period_length: pick('period_length', DEFAULT_PROFILE_VALUES.period_length),
+    cycle_length: pick('cycle_length', DEFAULT_PROFILE_VALUES.cycle_length),
+    luteal_phase: pick('luteal_phase', DEFAULT_PROFILE_VALUES.luteal_phase),
+    measurement_system: pick('measurement_system', DEFAULT_PROFILE_VALUES.measurement_system),
+    app_lock_enabled: pick('app_lock_enabled', DEFAULT_PROFILE_VALUES.app_lock_enabled),
+    pregnancy_lmp: pick('pregnancy_lmp', DEFAULT_PROFILE_VALUES.pregnancy_lmp),
+    onboarded: pick('onboarded', DEFAULT_PROFILE_VALUES.onboarded),
+    water_goal_ml: pick('water_goal_ml', DEFAULT_PROFILE_VALUES.water_goal_ml),
     is_dirty: isDirty,
     is_deleted: 0,
     updated_at: now,
   };
 
   db.runSync(
-    `INSERT INTO profiles (id, full_name, goal, period_length, cycle_length, luteal_phase, measurement_system, app_lock_enabled, is_dirty, is_deleted, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO profiles (id, full_name, goal, period_length, cycle_length, luteal_phase, measurement_system,
+       app_lock_enabled, pregnancy_lmp, onboarded, water_goal_ml, is_dirty, is_deleted, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
      ON CONFLICT(id) DO UPDATE SET
        full_name = excluded.full_name,
        goal = excluded.goal,
@@ -154,8 +297,11 @@ export function upsertLocalProfile(profile: Partial<UserProfile> & { id: string 
        luteal_phase = excluded.luteal_phase,
        measurement_system = excluded.measurement_system,
        app_lock_enabled = excluded.app_lock_enabled,
+       pregnancy_lmp = excluded.pregnancy_lmp,
+       onboarded = excluded.onboarded,
+       water_goal_ml = excluded.water_goal_ml,
        is_dirty = excluded.is_dirty,
-       is_deleted = excluded.is_deleted,
+       is_deleted = 0,
        updated_at = excluded.updated_at;`,
     [
       merged.id,
@@ -166,14 +312,20 @@ export function upsertLocalProfile(profile: Partial<UserProfile> & { id: string 
       merged.luteal_phase,
       merged.measurement_system,
       merged.app_lock_enabled ? 1 : 0,
-      merged.is_dirty ?? 1,
-      0,
-      merged.updated_at ?? now,
+      merged.pregnancy_lmp,
+      merged.onboarded ? 1 : 0,
+      merged.water_goal_ml,
+      isDirty,
+      now,
     ]
   );
 
   return merged;
 }
+
+// -------------------------------------------------------------
+// DAILY LOGS
+// -------------------------------------------------------------
 
 export function getLocalDailyLog(userId: string, logDate: string): DailyLog | null {
   const db = getDatabase();
@@ -181,30 +333,17 @@ export function getLocalDailyLog(userId: string, logDate: string): DailyLog | nu
     `SELECT * FROM daily_logs WHERE user_id = ? AND log_date = ? AND is_deleted = 0 LIMIT 1;`,
     [userId, logDate]
   );
-  if (!row) return null;
+  return row ? rowToLog(row) : null;
+}
 
-  return {
-    id: row.id,
-    user_id: row.user_id,
-    log_date: row.log_date,
-    flow: row.flow,
-    symptoms: parseJson<string[]>(row.symptoms, []),
-    moods: parseJson<string[]>(row.moods, []),
-    sex_activity: parseJson<string[]>(row.sex_activity, []),
-    physical_activity: parseJson<string[]>(row.physical_activity, []),
-    other_factors: parseJson<string[]>(row.other_factors, []),
-    discharge: row.discharge,
-    digestion: parseJson<string[]>(row.digestion, []),
-    tests: parseJson<any>(row.tests, null),
-    weight: row.weight,
-    temperature: row.temperature,
-    sleep_minutes: row.sleep_minutes,
-    water_ml: row.water_ml,
-    note: row.note,
-    is_dirty: row.is_dirty,
-    is_deleted: row.is_deleted,
-    updated_at: row.updated_at,
-  };
+/** Includes soft-deleted rows; used by sync to decide whether local data is newer. */
+function getAnyLocalDailyLog(userId: string, logDate: string): DailyLog | null {
+  const db = getDatabase();
+  const row = db.getFirstSync<any>(`SELECT * FROM daily_logs WHERE user_id = ? AND log_date = ? LIMIT 1;`, [
+    userId,
+    logDate,
+  ]);
+  return row ? rowToLog(row) : null;
 }
 
 export function getAllLocalDailyLogs(userId: string): DailyLog[] {
@@ -213,65 +352,39 @@ export function getAllLocalDailyLogs(userId: string): DailyLog[] {
     `SELECT * FROM daily_logs WHERE user_id = ? AND is_deleted = 0 ORDER BY log_date ASC;`,
     [userId]
   );
-
-  return rows.map((row) => ({
-    id: row.id,
-    user_id: row.user_id,
-    log_date: row.log_date,
-    flow: row.flow,
-    symptoms: parseJson<string[]>(row.symptoms, []),
-    moods: parseJson<string[]>(row.moods, []),
-    sex_activity: parseJson<string[]>(row.sex_activity, []),
-    physical_activity: parseJson<string[]>(row.physical_activity, []),
-    other_factors: parseJson<string[]>(row.other_factors, []),
-    discharge: row.discharge,
-    digestion: parseJson<string[]>(row.digestion, []),
-    tests: parseJson<any>(row.tests, null),
-    weight: row.weight,
-    temperature: row.temperature,
-    sleep_minutes: row.sleep_minutes,
-    water_ml: row.water_ml,
-    note: row.note,
-    is_dirty: row.is_dirty,
-    is_deleted: row.is_deleted,
-    updated_at: row.updated_at,
-  }));
+  return rows.map(rowToLog);
 }
 
-export function getLoggedPeriodDates(userId: string): string[] {
-  const db = getDatabase();
-  const rows = db.getAllSync<{ log_date: string }>(
-    `SELECT log_date FROM daily_logs
-     WHERE user_id = ? AND is_deleted = 0 AND flow IS NOT NULL AND flow != '' AND flow != 'None'
-     ORDER BY log_date ASC;`,
-    [userId]
-  );
-  return rows.map((r) => r.log_date);
-}
-
-export function upsertLocalDailyLog(log: Partial<DailyLog> & { id: string; user_id: string; log_date: string }, isDirty: number = 1): DailyLog {
+export function upsertLocalDailyLog(
+  log: Partial<DailyLog> & { user_id: string; log_date: string; id?: string },
+  isDirty: number = 1,
+  updatedAt?: string
+): DailyLog {
   const db = getDatabase();
   const existing = getLocalDailyLog(log.user_id, log.log_date);
-  const now = new Date().toISOString();
+  const now = updatedAt || new Date().toISOString();
+  const base = existing ?? emptyLog(log.user_id, log.log_date);
+  const pick = <K extends keyof DailyLog>(key: K): DailyLog[K] =>
+    log[key] !== undefined ? (log[key] as DailyLog[K]) : base[key];
 
   const merged: DailyLog = {
-    id: log.id || existing?.id || `${log.user_id}_${log.log_date}`,
+    id: existing?.id || log.id || `${log.user_id}_${log.log_date}`,
     user_id: log.user_id,
     log_date: log.log_date,
-    flow: log.flow !== undefined ? log.flow : existing?.flow || null,
-    symptoms: log.symptoms !== undefined ? log.symptoms : existing?.symptoms || [],
-    moods: log.moods !== undefined ? log.moods : existing?.moods || [],
-    sex_activity: log.sex_activity !== undefined ? log.sex_activity : existing?.sex_activity || [],
-    physical_activity: log.physical_activity !== undefined ? log.physical_activity : existing?.physical_activity || [],
-    other_factors: log.other_factors !== undefined ? log.other_factors : existing?.other_factors || [],
-    discharge: log.discharge !== undefined ? log.discharge : existing?.discharge || null,
-    digestion: log.digestion !== undefined ? log.digestion : existing?.digestion || [],
-    tests: log.tests !== undefined ? log.tests : existing?.tests || null,
-    weight: log.weight !== undefined ? log.weight : existing?.weight ?? null,
-    temperature: log.temperature !== undefined ? log.temperature : existing?.temperature ?? null,
-    sleep_minutes: log.sleep_minutes !== undefined ? log.sleep_minutes : existing?.sleep_minutes ?? null,
-    water_ml: log.water_ml !== undefined ? log.water_ml : existing?.water_ml ?? null,
-    note: log.note !== undefined ? log.note : existing?.note ?? null,
+    flow: hasFlow(pick('flow')) ? pick('flow') : null,
+    symptoms: pick('symptoms') ?? [],
+    moods: pick('moods') ?? [],
+    sex_activity: pick('sex_activity') ?? [],
+    physical_activity: pick('physical_activity') ?? [],
+    other_factors: pick('other_factors') ?? [],
+    discharge: pick('discharge') ?? null,
+    digestion: pick('digestion') ?? [],
+    tests: pick('tests') ?? null,
+    weight: pick('weight') ?? null,
+    temperature: pick('temperature') ?? null,
+    sleep_minutes: pick('sleep_minutes') ?? null,
+    water_ml: pick('water_ml') ?? null,
+    note: pick('note') ?? null,
     is_dirty: isDirty,
     is_deleted: 0,
     updated_at: now,
@@ -281,7 +394,7 @@ export function upsertLocalDailyLog(log: Partial<DailyLog> & { id: string; user_
     `INSERT INTO daily_logs (
       id, user_id, log_date, flow, symptoms, moods, sex_activity, physical_activity, other_factors,
       discharge, digestion, tests, weight, temperature, sleep_minutes, water_ml, note, is_dirty, is_deleted, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
     ON CONFLICT(user_id, log_date) DO UPDATE SET
       flow = excluded.flow,
       symptoms = excluded.symptoms,
@@ -298,7 +411,7 @@ export function upsertLocalDailyLog(log: Partial<DailyLog> & { id: string; user_
       water_ml = excluded.water_ml,
       note = excluded.note,
       is_dirty = excluded.is_dirty,
-      is_deleted = excluded.is_deleted,
+      is_deleted = 0,
       updated_at = excluded.updated_at;`,
     [
       merged.id,
@@ -318,70 +431,99 @@ export function upsertLocalDailyLog(log: Partial<DailyLog> & { id: string; user_
       merged.sleep_minutes,
       merged.water_ml,
       merged.note,
-      merged.is_dirty ?? 1,
-      0,
-      merged.updated_at ?? now,
+      isDirty,
+      now,
     ]
   );
 
   return merged;
 }
 
+/** Soft-delete a day so the deletion can be synced, then purged. */
+export function deleteLocalDailyLog(userId: string, logDate: string) {
+  const db = getDatabase();
+  db.runSync(
+    `UPDATE daily_logs SET is_deleted = 1, is_dirty = 1, updated_at = ? WHERE user_id = ? AND log_date = ?;`,
+    [new Date().toISOString(), userId, logDate]
+  );
+}
+
+/** Apply a row pulled from the server unless the local copy has unsynced, newer edits. */
+export function applyRemoteDailyLog(remote: DailyLog): boolean {
+  const local = getAnyLocalDailyLog(remote.user_id, remote.log_date);
+  if (local?.is_dirty && local.updated_at && remote.updated_at && local.updated_at > remote.updated_at) {
+    return false;
+  }
+  upsertLocalDailyLog(remote, 0, remote.updated_at);
+  return true;
+}
+
+export function applyRemoteProfile(remote: Partial<UserProfile> & { id: string }): boolean {
+  const local = getLocalProfile(remote.id);
+  if (local?.is_dirty && local.updated_at && remote.updated_at && local.updated_at > remote.updated_at) {
+    return false;
+  }
+  upsertLocalProfile(remote, 0, remote.updated_at);
+  return true;
+}
+
+/** Remove every trace of a user from this device. */
+export function wipeLocalUserData(userId: string) {
+  const db = getDatabase();
+  db.runSync(`DELETE FROM daily_logs WHERE user_id = ?;`, [userId]);
+  db.runSync(`DELETE FROM profiles WHERE id = ?;`, [userId]);
+}
+
+/** Move data created in offline mode to a real account after sign-in. */
+export function reassignLocalData(fromUserId: string, toUserId: string) {
+  if (fromUserId === toUserId) return;
+  const db = getDatabase();
+  const logs = getAllLocalDailyLogs(fromUserId);
+  for (const log of logs) {
+    const target = getLocalDailyLog(toUserId, log.log_date);
+    if (!target) {
+      upsertLocalDailyLog({ ...log, id: `${toUserId}_${log.log_date}`, user_id: toUserId }, 1);
+    }
+  }
+  db.runSync(`DELETE FROM daily_logs WHERE user_id = ?;`, [fromUserId]);
+}
+
 // -------------------------------------------------------------
 // SYNC ENGINE QUERIES
 // -------------------------------------------------------------
 
-export function getDirtyProfiles(): UserProfile[] {
+export function getDirtyProfiles(userId: string): UserProfile[] {
   const db = getDatabase();
-  const rows = db.getAllSync<any>(`SELECT * FROM profiles WHERE is_dirty = 1;`);
-  return rows.map((r) => ({
-    id: r.id,
-    full_name: r.full_name,
-    goal: r.goal,
-    period_length: r.period_length,
-    cycle_length: r.cycle_length,
-    luteal_phase: r.luteal_phase,
-    measurement_system: r.measurement_system,
-    app_lock_enabled: Boolean(r.app_lock_enabled),
-    is_dirty: r.is_dirty,
-    is_deleted: r.is_deleted,
-    updated_at: r.updated_at,
-  }));
+  return db.getAllSync<any>(`SELECT * FROM profiles WHERE is_dirty = 1 AND id = ?;`, [userId]).map(rowToProfile);
 }
 
-export function getDirtyDailyLogs(): DailyLog[] {
+export function getDirtyDailyLogs(userId: string): DailyLog[] {
   const db = getDatabase();
-  const rows = db.getAllSync<any>(`SELECT * FROM daily_logs WHERE is_dirty = 1;`);
-  return rows.map((r) => ({
-    id: r.id,
-    user_id: r.user_id,
-    log_date: r.log_date,
-    flow: r.flow,
-    symptoms: parseJson<string[]>(r.symptoms, []),
-    moods: parseJson<string[]>(r.moods, []),
-    sex_activity: parseJson<string[]>(r.sex_activity, []),
-    physical_activity: parseJson<string[]>(r.physical_activity, []),
-    other_factors: parseJson<string[]>(r.other_factors, []),
-    discharge: r.discharge,
-    digestion: parseJson<string[]>(r.digestion, []),
-    tests: parseJson<any>(r.tests, null),
-    weight: r.weight,
-    temperature: r.temperature,
-    sleep_minutes: r.sleep_minutes,
-    water_ml: r.water_ml,
-    note: r.note,
-    is_dirty: r.is_dirty,
-    is_deleted: r.is_deleted,
-    updated_at: r.updated_at,
-  }));
+  return db
+    .getAllSync<any>(`SELECT * FROM daily_logs WHERE is_dirty = 1 AND user_id = ?;`, [userId])
+    .map(rowToLog);
 }
 
 export function markProfileClean(id: string, updatedAt?: string) {
   const db = getDatabase();
-  db.runSync(`UPDATE profiles SET is_dirty = 0 WHERE id = ?;`, [id]);
+  // Only clear the flag if nothing changed while the request was in flight.
+  if (updatedAt) {
+    db.runSync(`UPDATE profiles SET is_dirty = 0 WHERE id = ? AND updated_at = ?;`, [id, updatedAt]);
+  } else {
+    db.runSync(`UPDATE profiles SET is_dirty = 0 WHERE id = ?;`, [id]);
+  }
 }
 
 export function markDailyLogClean(id: string, updatedAt?: string) {
   const db = getDatabase();
-  db.runSync(`UPDATE daily_logs SET is_dirty = 0 WHERE id = ?;`, [id]);
+  if (updatedAt) {
+    db.runSync(`UPDATE daily_logs SET is_dirty = 0 WHERE id = ? AND updated_at = ?;`, [id, updatedAt]);
+  } else {
+    db.runSync(`UPDATE daily_logs SET is_dirty = 0 WHERE id = ?;`, [id]);
+  }
+}
+
+export function purgeDeletedDailyLog(id: string) {
+  const db = getDatabase();
+  db.runSync(`DELETE FROM daily_logs WHERE id = ? AND is_deleted = 1;`, [id]);
 }

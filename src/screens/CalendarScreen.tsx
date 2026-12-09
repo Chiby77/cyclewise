@@ -1,325 +1,276 @@
-import React, { useState, useMemo } from 'react';
-import { View, Text, Pressable, ScrollView, Alert } from 'react-native';
+import React, { useMemo, useState } from 'react';
+import { View, Text, Pressable } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
-import { Mascot } from '@/components/Mascot';
-import { StatCard } from '@/components/StatCard';
+import { Screen, Card, Button, IconButton, SectionTitle, LegendDot, Badge } from '@/components/ui';
+import { DayCell } from '@/components/DayCell';
 import { Icon } from '@/components/Icon';
-import { ICONS } from '@/theme/icon-map';
-import { colors } from '@/theme/colors';
 import type { AppNavigationProp } from '@/navigation/types';
-import { useCycleData } from '@/hooks/useCycleData';
 import { useHealth } from '@/context/HealthContext';
-import { useTheme } from '@/context/ThemeContext';
-import { getMonthGrid, formatMonthYear, formatDateKey } from '@/utils/calendarGrid';
-
-const DAY_HEADERS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
-
-const ACTIVITY_ICONS = [
-  ICONS.heart,
-  ICONS.cramps,
-  ICONS.sleep,
-  ICONS.dance,
-  ICONS.toys,
-  ICONS.flowMedium,
-  ICONS.cravings,
-  ICONS.constipation,
-  ICONS.oralSex,
-  ICONS.meditation,
-  ICONS.water,
-];
+import { useColors } from '@/context/ThemeContext';
+import { tw } from '@/theme/tw';
+import {
+  dayOfMonth,
+  diffDays,
+  formatLong,
+  formatShort,
+  fromKey,
+  monthGrid,
+  monthLabel,
+  pluralDays,
+  weekdayLabels,
+} from '@/lib/dates';
+import { PHASE_INFO } from '@/lib/cycleEngine';
+import { isLogEmpty } from '@/db/sqlite';
+import { formatMetric, formatSleep } from '@/lib/units';
+import { ICON_FOR_LABEL } from '@/constants/logOptions';
 
 export function CalendarScreen() {
   const navigation = useNavigation<AppNavigationProp>();
-  const today = new Date();
-  const [viewYear, setViewYear] = useState(today.getFullYear());
-  const [viewMonth, setViewMonth] = useState(today.getMonth());
-  const [selectedDay, setSelectedDay] = useState(today.getDate());
-  const { currentLog, updateStat, updateDailyLog } = useHealth();
-  const { isDark, themeColors } = useTheme();
+  const c = useColors();
+  const { today, dayInfo, getLog, model, status, profile, isPregnancyMode } = useHealth();
+  const [selected, setSelected] = useState(today);
+  const [view, setView] = useState(() => {
+    const d = fromKey(today);
+    return { year: d.getFullYear(), month: d.getMonth() };
+  });
 
-  const weeks = useMemo(() => getMonthGrid(viewYear, viewMonth), [viewYear, viewMonth]);
+  const weeks = useMemo(() => monthGrid(view.year, view.month, 1), [view]);
 
-  const selectedDateStr = useMemo(() => {
-    return formatDateKey(viewYear, viewMonth, selectedDay);
-  }, [viewYear, viewMonth, selectedDay]);
+  const shiftMonth = (delta: number) => {
+    setView((v) => {
+      const d = new Date(v.year, v.month + delta, 1);
+      return { year: d.getFullYear(), month: d.getMonth() };
+    });
+  };
 
-  const { isDatePeriod, isDateFertile, isDateLogged, pregnancyChance } = useCycleData(
-    new Date(viewYear, viewMonth, selectedDay)
-  );
+  const goToday = () => {
+    const d = fromKey(today);
+    setView({ year: d.getFullYear(), month: d.getMonth() });
+    setSelected(today);
+  };
 
-  const isSelectedPeriod = isDatePeriod(selectedDateStr);
-  const isSelectedFertile = isDateFertile(selectedDateStr);
+  const info = dayInfo(selected);
+  const log = getLog(selected);
+  const isFuture = selected > today;
+  const hasDetails = !isLogEmpty({ ...log, flow: null });
+  const system = profile.measurement_system;
 
-  const handlePrevMonth = () => {
-    if (viewMonth === 0) {
-      setViewMonth(11);
-      setViewYear((y) => y - 1);
-    } else {
-      setViewMonth((m) => m - 1);
+  const chips = [
+    ...(log.flow ? [`${log.flow} flow`] : []),
+    ...log.moods,
+    ...log.symptoms,
+    ...log.digestion,
+    ...(log.discharge ? [log.discharge] : []),
+    ...log.sex_activity,
+    ...log.physical_activity,
+    ...log.other_factors,
+    ...(log.tests?.pregnancy ? [`Pregnancy test: ${log.tests.pregnancy}`] : []),
+    ...(log.tests?.ovulation ? [log.tests.ovulation] : []),
+  ];
+  const metrics = [
+    log.temperature != null ? `🌡 ${formatMetric(system, 'temperature', log.temperature)}` : null,
+    log.weight != null ? `⚖️ ${formatMetric(system, 'weight', log.weight)}` : null,
+    log.sleep_minutes != null ? `🌙 ${formatSleep(log.sleep_minutes)}` : null,
+    log.water_ml ? `💧 ${formatMetric(system, 'water', log.water_ml)}` : null,
+  ].filter(Boolean) as string[];
+
+  const kindBadge = (() => {
+    switch (info.kind) {
+      case 'period':
+        return <Badge label="Period" />;
+      case 'predictedPeriod':
+        return <Badge label="Predicted period" />;
+      case 'fertile':
+        return <Badge label="Fertile window" tone="teal" />;
+      case 'ovulation':
+        return <Badge label="Predicted ovulation" tone="violet" />;
+      default:
+        return info.phase ? <Badge label={PHASE_INFO[info.phase].short} tone="muted" /> : null;
     }
-  };
+  })();
 
-  const handleNextMonth = () => {
-    if (viewMonth === 11) {
-      setViewMonth(0);
-      setViewYear((y) => y + 1);
-    } else {
-      setViewMonth((m) => m + 1);
-    }
-  };
-
-  const handleJumpToday = () => {
-    const now = new Date();
-    setViewYear(now.getFullYear());
-    setViewMonth(now.getMonth());
-    setSelectedDay(now.getDate());
-  };
-
-  const loggedSymptoms = useMemo(() => {
-    const list: string[] = [];
-    if (currentLog?.flow) list.push(`Flow: ${currentLog.flow}`);
-    if (currentLog?.symptoms) list.push(...currentLog.symptoms);
-    if (currentLog?.moods) list.push(...currentLog.moods);
-    if (currentLog?.physical_activity) list.push(...currentLog.physical_activity);
-    return list;
-  }, [currentLog]);
-
-  const handleClearNote = () => {
-    Alert.alert('Clear Note', 'Are you sure you want to delete this note?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: () => updateDailyLog({ note: '' }),
-      },
-    ]);
-  };
+  const upcoming = model.predictions.find((p) => p.start > today);
+  const upcomingFertile = model.predictions.find((p) => p.fertileEnd >= today);
 
   return (
-    <View className="flex-1 bg-bg dark:bg-dark-bg">
-      <SafeAreaView edges={['top']} className="bg-card dark:bg-dark-card px-4 pb-3 border-b border-gray-100 dark:border-dark-border">
-        <View className="flex-row items-center justify-between mb-4 pt-2">
-          <Pressable
-            onPress={() => navigation.navigate('CycleInfo')}
-            className="px-4 py-1.5 rounded-full border border-gray-200 dark:border-dark-border active:opacity-70"
-          >
-            <Text className="text-sm font-bold text-text dark:text-dark-text">Overview</Text>
-          </Pressable>
-
-          <View className="flex-row items-center gap-2">
-            <Pressable onPress={handlePrevMonth} className="p-1 active:opacity-70">
-              <Icon name={ICONS.back} size={18} color={isDark ? themeColors.text : colors.text} />
-            </Pressable>
-            <Text className="text-base font-extrabold text-text dark:text-dark-text min-w-[130px] text-center">
-              {formatMonthYear(viewYear, viewMonth)}
-            </Text>
-            <Pressable onPress={handleNextMonth} className="p-1 active:opacity-70">
-              <Icon name={ICONS.forward} size={18} color={isDark ? themeColors.text : colors.text} />
-            </Pressable>
-          </View>
-
-          <Pressable
-            onPress={handleJumpToday}
-            className="px-4 py-1.5 rounded-full border border-gray-200 dark:border-dark-border active:opacity-70"
-          >
-            <Text className="text-sm font-bold text-pink-primary">Today</Text>
-          </Pressable>
+    <Screen tabBarPadding>
+      <SafeAreaView edges={['top']}>
+        <View className="flex-row items-center justify-between pt-2 pb-3">
+          <Text className={`text-2xl font-extrabold ${tw.ink}`}>Calendar</Text>
+          <Button title="Today" size="sm" variant="secondary" onPress={goToday} />
         </View>
+      </SafeAreaView>
 
-        <View className="flex-row mb-2">
-          {DAY_HEADERS.map((d) => (
-            <Text key={d} className="flex-1 text-center text-[10px] font-bold text-muted dark:text-dark-muted">
-              {d}
+      <Card className="px-2">
+        <View className="flex-row items-center justify-between px-2 mb-3">
+          <IconButton icon="chevron-back" accessibilityLabel="Previous month" onPress={() => shiftMonth(-1)} size={36} />
+          <Text className={`text-base font-extrabold ${tw.ink}`} accessibilityRole="header">
+            {monthLabel(view.year, view.month)}
+          </Text>
+          <IconButton icon="chevron-forward" accessibilityLabel="Next month" onPress={() => shiftMonth(1)} size={36} />
+        </View>
+        <View className="flex-row mb-1">
+          {weekdayLabels(1).map((d) => (
+            <Text key={d} className={`flex-1 text-center text-[11px] font-bold ${tw.muted}`}>
+              {d.charAt(0)}
             </Text>
           ))}
         </View>
-
         {weeks.map((week, wi) => (
           <View key={wi} className="flex-row mb-1">
-            {week.map((day, di) => {
-              if (!day) return <View key={di} className="flex-1" />;
-
-              const dateStr = formatDateKey(viewYear, viewMonth, day);
-              const isPeriod = isDatePeriod(dateStr);
-              const isFertile = isDateFertile(dateStr);
-              const isSelected = day === selectedDay;
-              const isLogged = isDateLogged(dateStr);
-              const isToday =
-                day === today.getDate() &&
-                viewMonth === today.getMonth() &&
-                viewYear === today.getFullYear();
-
-              return (
-                <Pressable key={di} onPress={() => setSelectedDay(day)} className="flex-1 items-center py-1">
-                  <View
-                    className={`w-9 h-9 rounded-full items-center justify-center ${
-                      isSelected
-                        ? 'bg-pink-primary'
-                        : isPeriod
-                        ? 'bg-pink-light dark:bg-dark-card-hover'
-                        : isFertile
-                        ? 'bg-teal-light dark:bg-dark-card-hover'
-                        : ''
-                    }`}
-                    style={
-                      isToday && !isSelected
-                        ? { borderWidth: 2, borderColor: '#F06292', borderStyle: 'dashed' }
-                        : undefined
-                    }
-                  >
-                    <Text
-                      className={`text-sm font-bold ${
-                        isSelected
-                          ? 'text-white'
-                          : isPeriod
-                          ? 'text-pink-dark'
-                          : isFertile
-                          ? 'text-teal-dark'
-                          : 'text-text dark:text-dark-text'
-                      }`}
-                    >
-                      {day}
-                    </Text>
-                    {isLogged && (
-                      <View className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-pink-dark items-center justify-center">
-                        <Icon name={ICONS.check} size={8} color="white" />
-                      </View>
-                    )}
-                  </View>
-                  {isToday && <View className="w-1 h-1 rounded-full bg-pink-primary mt-0.5" />}
-                </Pressable>
-              );
-            })}
+            {week.map((d, di) => (
+              <View key={di} className="flex-1 items-center">
+                {d ? (
+                  <DayCell
+                    label={String(dayOfMonth(d))}
+                    kind={dayInfo(d).kind}
+                    isToday={d === today}
+                    isSelected={d === selected}
+                    hasLog={!isLogEmpty({ ...getLog(d), flow: null })}
+                    onPress={() => setSelected(d)}
+                    size={38}
+                  />
+                ) : null}
+              </View>
+            ))}
           </View>
         ))}
-      </SafeAreaView>
-
-      <ScrollView className="flex-1 px-4" contentContainerClassName="py-4 pb-24" showsVerticalScrollIndicator={false}>
-        <View className="flex-row items-start justify-between mb-1">
-          <View>
-            <Text className="text-sm font-extrabold text-text dark:text-dark-text">
-              {selectedDay} {new Date().toLocaleDateString('en-GB', { month: 'short' })} –{' '}
-              {isSelectedPeriod
-                ? 'Menstruation days'
-                : isSelectedFertile
-                ? 'Fertile window'
-                : 'Follicular / Luteal'}
-            </Text>
-            <Text className="text-xs text-muted dark:text-dark-muted font-semibold mt-0.5">
-              Pregnancy Chance {pregnancyChance}
-            </Text>
-          </View>
-          <Pressable
-            onPress={() => navigation.navigate('LogPeriod')}
-            className="flex-row items-center gap-1 px-3 py-1.5 rounded-full border border-gray-200 dark:border-dark-border active:opacity-70"
-          >
-            <Icon name={ICONS.edit} size={14} color={colors.pinkPrimary} />
-            <Text className="text-xs font-bold text-pink-primary">Edit</Text>
-          </Pressable>
+        <View className="flex-row flex-wrap px-2 mt-2">
+          <LegendDot color={c.rose} label="Period" />
+          <LegendDot color={c.rose} label="Predicted" dashed />
+          <LegendDot color={c.teal} label="Fertile" />
+          <LegendDot color={c.violet} label="Ovulation" />
         </View>
+      </Card>
 
-        <View className="bg-card dark:bg-dark-card rounded-2xl p-4 shadow-sm mt-3 border border-gray-100 dark:border-dark-border relative overflow-hidden">
-          <View className="flex-row items-center justify-between mb-3">
-            <Text className="font-bold text-sm text-text dark:text-dark-text">Symptoms and activities</Text>
-            <View className="flex-row items-center gap-2">
-              <Mascot className="scale-75 -mr-2" />
-              <Pressable
-                onPress={() => navigation.navigate('SymptomsLog')}
-                className="w-8 h-8 rounded-full border border-gray-200 dark:border-dark-border items-center justify-center active:opacity-70"
-              >
-                <Icon name={ICONS.add} size={16} color={colors.pinkPrimary} />
-              </Pressable>
+      {/* Selected day */}
+      <Card>
+        <View className="flex-row items-start justify-between">
+          <View className="flex-1 pr-2">
+            <Text className={`text-lg font-extrabold ${tw.ink}`}>{selected === today ? 'Today' : formatLong(selected)}</Text>
+            <View className="flex-row items-center flex-wrap mt-1.5 gap-2">
+              {kindBadge}
+              {info.cycleDay ? <Badge label={`Cycle day ${info.cycleDay}`} tone="muted" /> : null}
+              {!isPregnancyMode && model.hasData ? (
+                <Badge label={`${info.pregnancyChance} chance`} tone={info.pregnancyChance === 'High' ? 'violet' : info.pregnancyChance === 'Medium' ? 'teal' : 'muted'} />
+              ) : null}
             </View>
           </View>
+        </View>
 
-          {loggedSymptoms.length > 0 ? (
-            <View className="flex-row flex-wrap gap-2">
-              {loggedSymptoms.map((s, i) => (
-                <View key={i} className="px-3 py-1.5 rounded-full bg-pink-light dark:bg-dark-card-hover">
-                  <Text className="text-xs font-bold text-pink-dark">{s}</Text>
+        {chips.length || metrics.length || log.note ? (
+          <View className="mt-3">
+            <View className="flex-row flex-wrap">
+              {chips.map((item) => (
+                <View key={item} className={`flex-row items-center px-3 py-1.5 rounded-full mr-2 mb-2 ${tw.surface2}`}>
+                  <Icon name={ICON_FOR_LABEL[item] ?? 'ellipse'} size={13} color={c.rose} style={{ marginRight: 5 }} />
+                  <Text className={`text-xs font-semibold ${tw.ink}`}>{item}</Text>
                 </View>
               ))}
             </View>
-          ) : (
-            <View className="flex-row flex-wrap gap-2">
-              {ACTIVITY_ICONS.slice(0, 8).map((icon, i) => (
-                <View key={i} className="w-10 h-10 rounded-full bg-pink-light dark:bg-dark-card-hover items-center justify-center">
-                  <Icon name={icon} size={18} color={colors.pinkDark} />
-                </View>
-              ))}
-            </View>
-          )}
-        </View>
-
-        <View className="flex-row gap-2 mt-3">
-          <StatCard
-            label="Weight"
-            value={currentLog?.weight ?? 45.6}
-            unit="kg"
-            icon={ICONS.weight}
-            minRange={30}
-            maxRange={200}
-            onSave={(val) => updateStat('weight', val)}
-          />
-          <StatCard
-            label="Temperature"
-            value={currentLog?.temperature ?? 36.5}
-            unit="C"
-            icon={ICONS.temperature}
-            minRange={35}
-            maxRange={42}
-            onSave={(val) => updateStat('temperature', val)}
-          />
-          <StatCard
-            label="Sleep"
-            value={currentLog?.sleep_minutes ?? 480}
-            unit="min"
-            icon={ICONS.sleep}
-            minRange={0}
-            maxRange={1440}
-            onSave={(val) => updateStat('sleep_minutes', val)}
-          />
-          <StatCard
-            label="Drink"
-            value={currentLog?.water_ml ?? 460}
-            unit="ml"
-            icon={ICONS.drink}
-            minRange={0}
-            maxRange={10000}
-            onSave={(val) => updateStat('water_ml', val)}
-          />
-        </View>
-
-        <View className="bg-card dark:bg-dark-card rounded-2xl p-4 shadow-sm mt-3 border border-gray-100 dark:border-dark-border">
-          <View className="flex-row items-center justify-between mb-2">
-            <View className="flex-row items-center gap-2">
-              <Icon name={ICONS.note} size={18} color={colors.pinkPrimary} />
-              <Text className="font-bold text-sm text-text dark:text-dark-text">Note</Text>
-            </View>
-            <View className="flex-row items-center gap-2">
-              {Boolean(currentLog?.note) && (
-                <Pressable
-                  onPress={handleClearNote}
-                  className="w-8 h-8 rounded-full bg-gray-100 dark:bg-dark-card-hover items-center justify-center active:opacity-70"
-                >
-                  <Icon name="trash-outline" size={14} color="#EF4444" />
-                </Pressable>
-              )}
-              <Pressable
-                onPress={() => navigation.navigate('SymptomsLog')}
-                className="w-8 h-8 rounded-full bg-gray-100 dark:bg-dark-card-hover items-center justify-center active:opacity-70"
-              >
-                <Icon name={ICONS.edit} size={14} color={colors.pinkPrimary} />
-              </Pressable>
-            </View>
+            {metrics.length ? <Text className={`text-sm mt-1 ${tw.ink}`}>{metrics.join('   ')}</Text> : null}
+            {log.note ? <Text className={`text-sm mt-2 italic ${tw.muted}`}>“{log.note}”</Text> : null}
           </View>
-          <Text className="text-sm text-text dark:text-dark-text font-semibold">
-            {currentLog?.note || 'Log symptoms or make a note for this day'}
+        ) : (
+          <Text className={`text-sm mt-3 ${tw.muted}`}>
+            {isFuture ? 'You can add a log for this day when it arrives.' : 'Nothing logged for this day yet.'}
           </Text>
+        )}
+
+        <View className="flex-row gap-3 mt-4">
+          {!isFuture ? (
+            <Button
+              title={hasDetails || log.flow ? 'Edit log' : 'Add log'}
+              icon={hasDetails ? 'create-outline' : 'add'}
+              size="sm"
+              className="flex-1"
+              onPress={() => navigation.navigate('SymptomsLog', { date: selected })}
+            />
+          ) : null}
+          <Button title="Edit period" icon="water-outline" size="sm" variant="secondary" className="flex-1" onPress={() => navigation.navigate('LogPeriod')} />
         </View>
-      </ScrollView>
-    </View>
+      </Card>
+
+      {!isPregnancyMode && model.hasData ? (
+        <>
+          <SectionTitle title="Coming up" />
+          <Card>
+            {upcoming ? (
+              <UpcomingRow
+                color={c.rose}
+                icon="water"
+                label={status.isLate ? 'Period is late' : 'Next period'}
+                value={status.isLate ? `${pluralDays(status.daysLate)} late` : `${formatShort(upcoming.start)} · in ${pluralDays(diffDays(today, upcoming.start))}`}
+                onPress={() => {
+                  const d = fromKey(upcoming.start);
+                  setView({ year: d.getFullYear(), month: d.getMonth() });
+                  setSelected(upcoming.start);
+                }}
+              />
+            ) : null}
+            {upcomingFertile ? (
+              <UpcomingRow
+                color={c.teal}
+                icon="leaf"
+                label="Fertile window"
+                value={`${formatShort(upcomingFertile.fertileStart)} – ${formatShort(upcomingFertile.fertileEnd)}`}
+                onPress={() => {
+                  const d = fromKey(upcomingFertile.fertileStart);
+                  setView({ year: d.getFullYear(), month: d.getMonth() });
+                  setSelected(upcomingFertile.fertileStart);
+                }}
+              />
+            ) : null}
+            {upcomingFertile ? (
+              <UpcomingRow
+                color={c.violet}
+                icon="ellipse"
+                label="Ovulation"
+                value={formatShort(upcomingFertile.ovulation)}
+                last
+                onPress={() => {
+                  const d = fromKey(upcomingFertile.ovulation);
+                  setView({ year: d.getFullYear(), month: d.getMonth() });
+                  setSelected(upcomingFertile.ovulation);
+                }}
+              />
+            ) : null}
+          </Card>
+          <Text className={`text-xs px-2 leading-4 ${tw.muted}`}>
+            Predictions are estimates based on {model.learnedFromHistory ? 'your logged cycles' : 'your cycle settings'} and
+            shouldn't be used as contraception.
+          </Text>
+        </>
+      ) : null}
+    </Screen>
   );
 }
 
+function UpcomingRow({
+  color,
+  icon,
+  label,
+  value,
+  onPress,
+  last,
+}: {
+  color: string;
+  icon: 'water' | 'leaf' | 'ellipse';
+  label: string;
+  value: string;
+  onPress: () => void;
+  last?: boolean;
+}) {
+  const c = useColors();
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" className={`flex-row items-center py-3 active:opacity-60 ${last ? '' : `border-b ${tw.border}`}`}>
+      <View className="w-8 h-8 rounded-full items-center justify-center mr-3" style={{ backgroundColor: `${color}22` }}>
+        <Icon name={icon} size={16} color={color} />
+      </View>
+      <Text className={`flex-1 text-[15px] font-semibold ${tw.ink}`}>{label}</Text>
+      <Text className={`text-sm font-semibold mr-1 ${tw.muted}`}>{value}</Text>
+      <Icon name="chevron-forward" size={14} color={c.muted} />
+    </Pressable>
+  );
+}
